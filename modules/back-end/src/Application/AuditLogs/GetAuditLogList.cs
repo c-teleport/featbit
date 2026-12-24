@@ -1,11 +1,14 @@
 using Application.Bases.Models;
 using Domain.AuditLogs;
 using Domain.SemanticPatch;
+using Domain.Users;
 
 namespace Application.AuditLogs;
 
 public class GetAuditLogList : IRequest<PagedResult<AuditLogVm>>
 {
+    public Guid WorkspaceId { get; set; }
+
     public Guid EnvId { get; set; }
 
     public AuditLogFilter Filter { get; set; }
@@ -16,24 +19,21 @@ public class GetAuditLogListHandler : IRequestHandler<GetAuditLogList, PagedResu
     private readonly IAuditLogService _auditLogService;
     private readonly IUserService _userService;
     private readonly IAccessTokenService _accessTokenService;
-    private readonly IMapper _mapper;
 
     public GetAuditLogListHandler(
         IAuditLogService auditLogService,
         IUserService userService,
-        IAccessTokenService accessTokenService,
-        IMapper mapper)
+        IAccessTokenService accessTokenService)
     {
         _auditLogService = auditLogService;
         _userService = userService;
         _accessTokenService = accessTokenService;
-        _mapper = mapper;
     }
 
-    public async Task<PagedResult<AuditLogVm>> Handle(GetAuditLogList request, CancellationToken cancellationToken)
+    public async ValueTask<PagedResult<AuditLogVm>> Handle(GetAuditLogList request, CancellationToken cancellationToken)
     {
-        var logs = await _auditLogService.GetListAsync(request.EnvId, request.Filter);
-        var logVms = _mapper.Map<PagedResult<AuditLogVm>>(logs);
+        var logs = await _auditLogService.GetListAsync(request.WorkspaceId, request.EnvId, request.Filter);
+        var logVms = logs.Select(log => new AuditLogVm(log));
 
         var users = await _userService.GetListAsync(logVms.Items.Select(x => x.CreatorId));
         foreach (var item in logVms.Items)
@@ -44,6 +44,12 @@ public class GetAuditLogListHandler : IRequestHandler<GetAuditLogList, PagedResu
                 AuditLogRefTypes.Segment => SegmentComparer.Compare(item.DataChange),
                 _ => Array.Empty<Instruction>()
             };
+            
+            if (item.CreatorId == SystemUser.Id)
+            {
+                item.CreatorEmail = "System";
+                continue;
+            }
 
             var user = users.FirstOrDefault(x => x.Id == item.CreatorId);
             if (user != null)
@@ -62,8 +68,7 @@ public class GetAuditLogListHandler : IRequestHandler<GetAuditLogList, PagedResu
                 continue;
             }
 
-            // Otherwise this audit log is created by system user
-            item.CreatorEmail = "System";
+            item.CreatorEmail = "Unknown";
         }
 
         return logVms;

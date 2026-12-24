@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <TargetFramework>net8.0</TargetFramework>
+        <TargetFramework>net10.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
@@ -13,22 +13,31 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="AspNetCore.HealthChecks.Kafka" Version="8.0.1" />
-        <PackageReference Include="AspNetCore.HealthChecks.MongoDb" Version="8.1.0" />
-        <PackageReference Include="AspNetCore.HealthChecks.Redis" Version="8.0.1" />
-        <PackageReference Include="Dapper" Version="2.1.66" />
-        <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore" Version="8.0.12" />
-        <PackageReference Include="Confluent.Kafka" Version="2.5.3" />
-        <PackageReference Include="LinqKit.Core" Version="1.2.8" />
-        <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.8" />
-        <PackageReference Include="MongoDB.Driver" Version="2.29.0" />
-        <PackageReference Include="Npgsql.DependencyInjection" Version="8.0.7" />
-        <PackageReference Include="SqlKata" Version="4.0.1" />
-        <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.0.2" />
-        <PackageReference Include="Handlebars.Net" Version="2.1.6" />
-        <PackageReference Include="StackExchange.Redis" Version="2.8.16" />
-        <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="8.0.11" />
-        <PackageReference Include="EFCore.NamingConventions" Version="8.0.3" />
+        <PackageReference Include="AspNetCore.HealthChecks.Kafka" />
+        <PackageReference Include="AspNetCore.HealthChecks.MongoDb" />
+        <PackageReference Include="AspNetCore.HealthChecks.Redis" />
+        <PackageReference Include="Azure.Identity" />
+        <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore" />
+        <PackageReference Include="Microsoft.Security.AntiSSRF" />
+        <!-- IdentityModel 8.25.0 still allows the version affected by CVE-2026-128145. -->
+        <PackageReference Include="Microsoft.Bcl.Cryptography" />
+        <PackageReference Include="System.IdentityModel.Tokens.Jwt" />
+        <PackageReference Include="StackExchange.Redis" />
+        <PackageReference Include="Dapper" />
+        <PackageReference Include="Confluent.Kafka" />
+        <PackageReference Include="LinqKit.Core" />
+        <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+        <PackageReference Include="MongoDB.Driver" />
+        <PackageReference Include="Npgsql.DependencyInjection" />
+        <PackageReference Include="SqlKata" />
+        <PackageReference Include="Handlebars.Net" />
+        <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+        <PackageReference Include="EFCore.NamingConventions" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <!-- Surface internal members (e.g. RedisClient.EnsureSelfHealingOptions, #106) to unit tests. -->
+        <InternalsVisibleTo Include="Infrastructure.UnitTests"/>
     </ItemGroup>
 
 </Project>

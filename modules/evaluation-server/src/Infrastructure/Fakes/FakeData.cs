@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json.Nodes;
+using Domain.Secrets;
 using Domain.Shared;
 
 namespace Infrastructure.Fakes;
@@ -84,7 +85,7 @@ public static class FakeData
     {
         return secretString switch
         {
-            TestData.RelayProxyTokenString => RpSecrets,
+            FakeSeedData.RelayProxyTokenString => RpSecrets,
             _ => []
         };
     }

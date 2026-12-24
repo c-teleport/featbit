@@ -5,7 +5,7 @@ public static class RN
     public static bool TryParse(string rnString, out ICollection<TypeKeyProps> props)
     {
         props = [];
-        if (string.IsNullOrWhiteSpace(rnString))
+        if (string.IsNullOrWhiteSpace(rnString) || rnString.EndsWith(':'))
         {
             return false;
         }
@@ -47,6 +47,34 @@ public static class RN
     }
 
     public static bool IsInScope(string rn, string scope) => $"{rn}:".StartsWith($"{scope}:");
+
+    public static string ForWorkspace() => "workspace/*";
+
+    public static string ForIam() => "iam/*";
+
+    public static string ForAccessToken() => "access-token/*";
+
+    public static string ForOrganization() => "organization/*";
+
+    public static string ForRelayProxy() => "relay-proxy/*";
+
+    public static string ForProject(string projectKey) => $"project/{projectKey}";
+
+    public static string ForEnv(string projectKey, string envKey) => $"project/{projectKey}:env/{envKey}";
+
+    public static string ForFlag(string projectKey, string envKey, string flagKey, ICollection<string> tags)
+    {
+        var tagsPart = tags.Count > 0 ? $";{string.Join(",", tags)}" : string.Empty;
+
+        return $"project/{projectKey}:env/{envKey}:flag/{flagKey}{tagsPart}";
+    }
+
+    public static string ForSegment(string projectKey, string envKey, string segmentKey, ICollection<string> tags)
+    {
+        var tagsPart = tags.Count > 0 ? $";{string.Join(",", tags)}" : string.Empty;
+
+        return $"project/{projectKey}:env/{envKey}:segment/{segmentKey}{tagsPart}";
+    }
 }
 
 public record TypeKeyProps

@@ -1,49 +1,102 @@
+using Application.AuditLogs;
+using Application.Bases;
+using Application.Bases.Exceptions;
 using Application.Users;
 using Domain.AuditLogs;
 using Domain.FeatureFlags;
+using Domain.Policies;
 
 namespace Application.FeatureFlags;
 
-public class UpdateTargeting : IRequest<bool>
+public class UpdateTargetingPayload : ResourceChangeRequest
 {
+    /// <summary>
+    /// Current revision of the feature flag, used for optimistic concurrency control.
+    /// The update will be rejected if the revision does not match the latest revision of the flag, indicating that the flag has been modified since it was last retrieved.
+    /// </summary>
+    public Guid Revision { get; set; }
+
+    /// <summary>
+    /// The new flag targeting
+    /// </summary>
+    public FlagTargeting Targeting { get; set; }
+}
+
+public class UpdateTargeting : UpdateTargetingPayload, IRequest<Guid>
+{
+    public Guid WorkspaceId { get; set; }
+
     public Guid OrgId { get; set; }
 
     public Guid EnvId { get; set; }
 
     public string Key { get; set; }
 
-    public FlagTargeting Targeting { get; set; }
+    public PolicyStatement[] Permissions { get; set; }
 
-    public string Comment { get; set; }
+    public UpdateTargeting(
+        Guid workspaceId,
+        Guid orgId,
+        Guid envId,
+        string key,
+        UpdateTargetingPayload payload,
+        PolicyStatement[] permissions)
+    {
+        WorkspaceId = workspaceId;
+        OrgId = orgId;
+        EnvId = envId;
+        Key = key;
+        Revision = payload.Revision;
+        Targeting = payload.Targeting;
+        Comment = payload.Comment;
+        Permissions = permissions;
+    }
 }
 
-public class UpdateTargetingHandler : IRequestHandler<UpdateTargeting, bool>
+public class UpdateTargetingValidator : AbstractValidator<UpdateTargeting>
 {
-    private readonly IFeatureFlagService _flagService;
-    private readonly ICurrentUser _currentUser;
-    private readonly IPublisher _publisher;
-
-    public UpdateTargetingHandler(
-        IFeatureFlagService flagService,
-        ICurrentUser currentUser,
-        IPublisher publisher)
+    public UpdateTargetingValidator()
     {
-        _flagService = flagService;
-        _currentUser = currentUser;
-        _publisher = publisher;
+        RuleFor(x => x.Targeting)
+            .NotNull().WithErrorCode(ErrorCodes.Required("targeting"));
     }
+}
 
-    public async Task<bool> Handle(UpdateTargeting request, CancellationToken cancellationToken)
+public class UpdateTargetingHandler(
+    IFeatureFlagService flagService,
+    FlagPermissionGuard flagGuard,
+    ICurrentUser currentUser,
+    IPublisher publisher)
+    : IRequestHandler<UpdateTargeting, Guid>
+{
+    public async ValueTask<Guid> Handle(UpdateTargeting request, CancellationToken cancellationToken)
     {
-        var flag = await _flagService.GetAsync(request.EnvId, request.Key);
-        var dataChange = flag.UpdateTargeting(request.Targeting, _currentUser.Id);
-        await _flagService.UpdateAsync(flag);
+        var flag = await flagService.GetAsync(request.EnvId, request.Key);
+        if (!flag.Revision.Equals(request.Revision))
+        {
+            throw new ConflictException(nameof(FeatureFlag), flag.Id);
+        }
+
+        FlagTargetingValidator.EnsureValid(request.Targeting, flag.Variations);
+
+        var dataChange = flag.UpdateTargeting(request.Targeting, currentUser.Id);
+
+        await flagGuard.EnsureChangeAllowedAsync(request.OrgId, flag, dataChange, request.Permissions);
+
+        await flagService.UpdateAsync(flag);
 
         // publish on feature flag change notification
-        var notification =
-            new OnFeatureFlagChanged(flag, Operations.Update, dataChange, _currentUser.Id, request.Comment);
-        await _publisher.Publish(notification, cancellationToken);
+        var notification = new OnFeatureFlagChanged(
+            flag,
+            request.WorkspaceId,
+            request.OrgId,
+            Operations.Update,
+            dataChange,
+            currentUser.Id,
+            comment: request.Comment
+        );
+        await publisher.Publish(notification, cancellationToken);
 
-        return true;
+        return flag.Revision;
     }
 }

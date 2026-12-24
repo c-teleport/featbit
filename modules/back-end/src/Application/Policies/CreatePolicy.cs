@@ -1,3 +1,6 @@
+using Application.AuditLogs;
+using Application.Users;
+using Domain.AuditLogs;
 using Application.Bases;
 using Domain.Policies;
 
@@ -5,10 +8,26 @@ namespace Application.Policies;
 
 public class CreatePolicy : IRequest<PolicyVm>
 {
+    public Guid WorkspaceId { get; set; }
+
+    /// <summary>
+    /// The ID of the organization the policy belongs to. Retrieved from the request header.
+    /// </summary>
     public Guid OrganizationId { get; set; }
 
+    /// <summary>
+    /// The name of the policy.
+    /// </summary>
     public string Name { get; set; }
 
+    /// <summary>
+    /// The unique key of the policy.
+    /// </summary>
+    public string Key { get; set; }
+
+    /// <summary>
+    /// The description of the policy.
+    /// </summary>
     public string Description { get; set; }
 }
 
@@ -18,26 +37,25 @@ public class CreatePolicyValidator : AbstractValidator<CreatePolicy>
     {
         RuleFor(x => x.Name)
             .NotEmpty().WithErrorCode(ErrorCodes.Required("name"));
+
+        RuleFor(x => x.Key)
+            .NotEmpty().WithErrorCode(ErrorCodes.Required("key"));
     }
 }
 
-public class CreatePolicyHandler : IRequestHandler<CreatePolicy, PolicyVm>
+public class CreatePolicyHandler(IPolicyService service, IPublisher auditPublisher, ICurrentUser auditActor) : IRequestHandler<CreatePolicy, PolicyVm>
 {
-    private readonly IPolicyService _service;
-    private readonly IMapper _mapper;
-
-    public CreatePolicyHandler(IPolicyService service, IMapper mapper)
+    public async ValueTask<PolicyVm> Handle(CreatePolicy request, CancellationToken cancellationToken)
     {
-        _service = service;
-        _mapper = mapper;
-    }
+        var policy = new Policy(request.OrganizationId, request.Name, request.Key, request.Description);
 
-    public async Task<PolicyVm> Handle(CreatePolicy request, CancellationToken cancellationToken)
-    {
-        var policy = new Policy(request.OrganizationId, request.Name, request.Description);
+        await service.AddOneAsync(policy);
 
-        await _service.AddOneAsync(policy);
+        var change = new DataChange(null);
+        var current = await service.GetAuditSnapshotAsync(policy.Id);
+        await auditPublisher.Publish(new OnIamResourceChanged(request.WorkspaceId, request.OrganizationId,
+            AuditLogRefTypes.Policy, Operations.CreatePolicy, current, change.To(current), auditActor.Id), cancellationToken);
 
-        return _mapper.Map<PolicyVm>(policy);
+        return new PolicyVm(policy);
     }
 }

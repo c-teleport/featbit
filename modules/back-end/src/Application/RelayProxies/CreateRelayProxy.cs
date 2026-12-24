@@ -16,13 +16,13 @@ public class CreateRelayProxyValidator : AbstractValidator<CreateRelayProxy>
 {
     public CreateRelayProxyValidator()
     {
-        Include(new WebhookBaseValidator());
+        Include(new RelayProxyBaseValidator());
     }
 }
 
 public class CreateRelayProxyHandler(IRelayProxyService service) : IRequestHandler<CreateRelayProxy, RelayProxy>
 {
-    public async Task<RelayProxy> Handle(CreateRelayProxy request, CancellationToken cancellationToken)
+    public async ValueTask<RelayProxy> Handle(CreateRelayProxy request, CancellationToken cancellationToken)
     {
         var relayProxy = request.AsRelayProxy();
         await service.AddOneAsync(relayProxy);

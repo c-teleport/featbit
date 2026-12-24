@@ -6,13 +6,17 @@ on:
       - main
     paths:
       - 'modules/back-end/**'
-      - '.github/build-and-test-api.yml'
+      - 'modules/Directory.Packages.props'
+      - '.github/workflows/build-and-test-api.yml'
+      - 'global.json'
   pull_request:
     branches:
       - main
     paths:
       - 'modules/back-end/**'
-      - '.github/build-and-test-api.yml'
+      - 'modules/Directory.Packages.props'
+      - '.github/workflows/build-and-test-api.yml'
+      - 'global.json'
 
 jobs:
   validate:
@@ -23,12 +27,12 @@ jobs:
         working-directory: modules/back-end
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
 
       - name: Restore Packages
         run: dotnet restore
@@ -37,4 +41,16 @@ jobs:
         run: dotnet build -c Release --no-restore
 
       - name: Run Tests
-        run: dotnet test -c Release --no-build --verbosity normal
+        # Category=Integration tests require external Docker infrastructure (Mongo, Kafka,
+        # Postgres, Redis) that CI does not provision; they are local-only.
+        # A test project with only Integration tests then runs zero tests, which Microsoft.Testing.Platform
+        # reports as exit code 8; --ignore-exit-code 8 treats that as success.
+        run: dotnet test -c Release --no-build --verbosity normal --filter "Category!=Integration" --coverlet --coverlet-output-format cobertura --results-directory TestResults --ignore-exit-code 8
+
+      - name: Upload Coverage Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-back-end
+          path: modules/back-end/TestResults/**/coverage.cobertura*.xml
+          if-no-files-found: warn

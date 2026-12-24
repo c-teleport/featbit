@@ -1,8 +1,7 @@
-﻿using Application.Resources;
+using Application.Resources;
 using Domain.Organizations;
 using Domain.Projects;
 using Domain.Resources;
-using MongoDB.Driver;
 using MongoDB.Driver.Linq;
 using Environment = Domain.Environments.Environment;
 
@@ -10,6 +9,8 @@ namespace Infrastructure.Services.MongoDb;
 
 public class ResourceService(MongoDbClient mongoDb) : IResourceService
 {
+    private IQueryable<TEntity> QueryableOf<TEntity>() where TEntity : class => mongoDb.QueryableOf<TEntity>();
+
     public async Task<IEnumerable<Resource>> GetResourcesAsync(Guid organizationId, ResourceFilter filter)
     {
         var name = filter.Name;
@@ -26,19 +27,31 @@ public class ResourceService(MongoDbClient mongoDb) : IResourceService
             ResourceTypes.Segment => [Resource.AllSegments],
             ResourceTypes.Env => await GetEnvsAsync(organizationId, name),
             ResourceTypes.Project => await GetProjectsAsync(organizationId, name),
-            _ => Array.Empty<Resource>()
+            _ => []
         };
     }
 
-    public async Task<IEnumerable<Resource>> GetProjectsAsync(Guid organizationId, string name)
+    public async Task<string?> GetEnvRnAsync(Guid envId)
     {
-        var query = mongoDb.QueryableOf<Project>()
+        var query =
+            from env in QueryableOf<Environment>()
+            join project in QueryableOf<Project>() on env.ProjectId equals project.Id
+            where env.Id == envId
+            select new { project.Key, EnvKey = env.Key };
+
+        var data = await query.FirstOrDefaultAsync();
+        return data == null ? null : RN.ForEnv(data.Key, data.EnvKey);
+    }
+
+    private async Task<IEnumerable<Resource>> GetProjectsAsync(Guid organizationId, string name)
+    {
+        var query = QueryableOf<Project>()
             .Where(project => project.OrganizationId == organizationId)
             .Select(project => new
             {
                 project.Id,
                 project.Name,
-                Rn = "project/" + project.Key
+                project.Key
             });
         if (!string.IsNullOrWhiteSpace(name))
         {
@@ -51,7 +64,7 @@ public class ResourceService(MongoDbClient mongoDb) : IResourceService
         {
             Id = x.Id,
             Name = x.Name,
-            Rn = x.Rn,
+            Rn = RN.ForProject(x.Key),
             Type = ResourceTypes.Project
         }).ToList();
 
@@ -59,11 +72,11 @@ public class ResourceService(MongoDbClient mongoDb) : IResourceService
         return resources;
     }
 
-    public async Task<IEnumerable<Resource>> GetEnvsAsync(Guid organizationId, string name)
+    private async Task<IEnumerable<Resource>> GetEnvsAsync(Guid organizationId, string name)
     {
-        var organizations = mongoDb.QueryableOf<Organization>();
-        var projects = mongoDb.QueryableOf<Project>();
-        var envs = mongoDb.QueryableOf<Environment>();
+        var organizations = QueryableOf<Organization>();
+        var projects = QueryableOf<Project>();
+        var envs = QueryableOf<Environment>();
 
         var query =
             from env in envs
@@ -74,7 +87,8 @@ public class ResourceService(MongoDbClient mongoDb) : IResourceService
             {
                 env.Id,
                 env.Name,
-                Rn = "project/" + project.Key + ":env/" + env.Key
+                projectKey = project.Key,
+                envKey = env.Key
             };
 
         if (!string.IsNullOrWhiteSpace(name))
@@ -88,7 +102,7 @@ public class ResourceService(MongoDbClient mongoDb) : IResourceService
         {
             Id = x.Id,
             Name = x.Name,
-            Rn = x.Rn,
+            Rn = RN.ForEnv(x.projectKey, x.envKey),
             Type = ResourceTypes.Env
         }).ToList();
 

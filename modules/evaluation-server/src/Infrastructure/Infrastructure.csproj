@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <TargetFramework>net8.0</TargetFramework>
+        <TargetFramework>net10.0</TargetFramework>
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
 
@@ -14,22 +14,26 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="AspNetCore.HealthChecks.Kafka" Version="8.0.1" />
-        <PackageReference Include="AspNetCore.HealthChecks.MongoDb" Version="8.1.0" />
-        <PackageReference Include="AspNetCore.HealthChecks.NpgSql" Version="8.0.2" />
-        <PackageReference Include="AspNetCore.HealthChecks.Redis" Version="8.0.1" />
-        <PackageReference Include="Confluent.Kafka" Version="2.5.3" />
-        <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="8.0.2" />
-        <PackageReference Include="MongoDB.Driver" Version="2.29.0" />
-        <PackageReference Include="Npgsql" Version="8.0.7" />
-        <PackageReference Include="Npgsql.DependencyInjection" Version="8.0.7" />
-        <PackageReference Include="StackExchange.Redis" Version="2.8.16" />
-        <PackageReference Include="Dapper" Version="2.1.66" />
+        <PackageReference Include="AspNetCore.HealthChecks.Kafka" />
+        <PackageReference Include="AspNetCore.HealthChecks.MongoDb" />
+        <PackageReference Include="AspNetCore.HealthChecks.NpgSql" />
+        <PackageReference Include="AspNetCore.HealthChecks.Redis" />
+        <PackageReference Include="Confluent.Kafka" />
+        <PackageReference Include="Microsoft.Extensions.Configuration.Binder" />
+        <PackageReference Include="MongoDB.Driver" />
+        <PackageReference Include="Npgsql.DependencyInjection" />
+        <PackageReference Include="StackExchange.Redis" />
+        <PackageReference Include="Dapper" />
     </ItemGroup>
 
     <ItemGroup>
         <None Update="Fakes\flags.json" CopyToOutputDirectory="Always"/>
         <None Update="Fakes\segments.json" CopyToOutputDirectory="Always"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <!-- Surface internal members (e.g. RedisClient.EnsureSelfHealingOptions, #106) to unit tests. -->
+        <InternalsVisibleTo Include="Infrastructure.UnitTests"/>
     </ItemGroup>
 
 </Project>

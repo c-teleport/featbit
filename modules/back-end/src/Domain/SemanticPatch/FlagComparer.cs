@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Domain.AuditLogs;
+using Domain.EndUsers;
 using Domain.FeatureFlags;
 using Domain.Segments;
 using Domain.Targeting;
@@ -11,6 +12,11 @@ public static class FlagComparer
     public static IEnumerable<FlagInstruction> Compare(DataChange change)
     {
         if (change.IsCreationOrDeletion())
+        {
+            return Array.Empty<FlagInstruction>();
+        }
+
+        if (string.Equals(change.Previous, change.Current, StringComparison.Ordinal))
         {
             return Array.Empty<FlagInstruction>();
         }
@@ -36,6 +42,7 @@ public static class FlagComparer
         instructions.AddRange(CompareVariations(original.Variations, current.Variations));
 
         instructions.Add(CompareDisabledVariation(original.DisabledVariationId, current.DisabledVariationId));
+        instructions.Add(CompareInsightsEnabled(original.InsightsEnabled, current.InsightsEnabled));
 
         instructions.AddRange(CompareFallthrough(original.Fallthrough, current.Fallthrough));
         instructions.AddRange(CompareTargetUsers(current.Variations, original.TargetUsers, current.TargetUsers));
@@ -157,6 +164,17 @@ public static class FlagComparer
         return instruction;
     }
 
+    public static FlagInstruction CompareInsightsEnabled(bool original, bool current)
+    {
+        if (original == current)
+        {
+            return NoopFlagInstruction.Instance;
+        }
+
+        var instruction = new InsightsEnabledInstruction(current);
+        return instruction;
+    }
+
     public static IEnumerable<FlagInstruction> CompareFallthrough(Fallthrough original, Fallthrough current)
     {
         var instructions = new List<FlagInstruction>();
@@ -170,9 +188,16 @@ public static class FlagComparer
         }
 
         // compare dispatch key
-        if (original.DispatchKey != current.DispatchKey && current.DispatchKey != null)
+        var originalDispatchKey = string.IsNullOrWhiteSpace(original.DispatchKey)
+            ? EndUserConsts.KeyId
+            : original.DispatchKey;
+        var currentDispatchKey = string.IsNullOrWhiteSpace(current.DispatchKey)
+            ? EndUserConsts.KeyId
+            : current.DispatchKey;
+
+        if (originalDispatchKey != currentDispatchKey)
         {
-            instructions.Add(new UpdateDefaultRuleDispatchKeyInstruction(current.DispatchKey));
+            instructions.Add(new UpdateDefaultRuleDispatchKeyInstruction(currentDispatchKey));
         }
 
         return instructions;
@@ -289,7 +314,7 @@ public static class FlagComparer
 
         var addedRules = current.ExceptBy(original.Select(v => v.Id), v => v.Id).ToArray();
         var removedRules = original.ExceptBy(current.Select(v => v.Id), v => v.Id).ToArray();
-        var commonRules = original.IntersectBy(current.Select(v => v.Id), v => v.Id);
+        var commonRules = original.IntersectBy(current.Select(v => v.Id), v => v.Id).ToArray();
 
         foreach (var rule in addedRules)
         {
@@ -308,6 +333,16 @@ public static class FlagComparer
 
             var ruleInstructions = CompareRule(rule1, rule2);
             instructions.AddRange(ruleInstructions);
+        }
+
+        // if the order of rules is changed, we need to add a reorder instruction
+        var currentOrder = current.Select(rule => rule.Id).ToArray();
+        var incrementalOrder = commonRules.Concat(addedRules).Select(rule => rule.Id).ToArray();
+        if (!incrementalOrder.SequenceEqual(currentOrder))
+        {
+            instructions.Add(new ReorderRulesInstruction(
+                new RuleOrder(commonRules.Select(rule => rule.Id).ToArray(), currentOrder))
+            );
         }
 
         return instructions;
@@ -387,10 +422,9 @@ public static class FlagComparer
         }
 
         // for multiValueOps, we just need compare values
-        var multiValueOps = new[] { OperatorTypes.IsOneOf, OperatorTypes.NotOneOf };
         if (original.Property == current.Property &&
             original.Op == current.Op &&
-            multiValueOps.Contains(original.Op) &&
+            OperatorTypes.IsListOperator(original.Op) &&
             original.Value != current.Value)
         {
             CompareConditionValues();

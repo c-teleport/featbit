@@ -1,16 +1,26 @@
-using Dapper;
 using Domain.EndUsers;
 using Domain.Environments;
 using Domain.Organizations;
 using Domain.Projects;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Environment = Domain.Environments.Environment;
 
 namespace Infrastructure.Services.EntityFrameworkCore;
 
-public class EnvironmentService(AppDbContext dbContext)
+public class EnvironmentService(AppDbContext dbContext, ILogger<EnvironmentService> logger)
     : EntityFrameworkCoreService<Environment>(dbContext), IEnvironmentService
 {
+    public async Task<Organization> GetOrganizationAsync(Guid envId)
+    {
+        var query = from environment in QueryableOf<Environment>()
+            join project in QueryableOf<Project>() on environment.ProjectId equals project.Id
+            join organization in QueryableOf<Organization>() on project.OrganizationId equals organization.Id
+            where environment.Id == envId
+            select organization;
+        return await query.SingleAsync();
+    }
+
     public async Task<string[]> GetServesAsync(string[] scopes)
     {
         if (scopes.Length == 0)
@@ -104,6 +114,62 @@ public class EnvironmentService(AppDbContext dbContext)
         return descriptor;
     }
 
+    public async Task<ICollection<SecretCache>> GetSecretCachesAsync()
+    {
+        var organizations = QueryableOf<Organization>();
+        var projects = QueryableOf<Project>();
+        var environments = QueryableOf<Environment>();
+
+        var descriptors = from environment in environments
+            join project in projects on environment.ProjectId equals project.Id
+            join organization in organizations on project.OrganizationId equals organization.Id
+            select new ResourceDescriptor
+            {
+                Organization = new IdNameKeyProps
+                {
+                    Id = organization.Id,
+                    Name = organization.Name,
+                    Key = organization.Key
+                },
+                Project = new IdNameKeyProps
+                {
+                    Id = project.Id,
+                    Name = project.Name,
+                    Key = project.Key
+                },
+                Environment = new IdNameKeyProps
+                {
+                    Id = environment.Id,
+                    Name = environment.Name,
+                    Key = environment.Key
+                }
+            };
+
+        var rds = await descriptors.ToListAsync();
+        var envs = await environments.ToListAsync();
+
+        var caches = new List<SecretCache>();
+        var descriptorDictionary = rds.ToDictionary(x => x.Environment.Id, x => x);
+
+        foreach (var env in envs)
+        {
+            if (descriptorDictionary.TryGetValue(env.Id, out var descriptor))
+            {
+                var secretCaches = env.Secrets.Select(x => new SecretCache(descriptor, x));
+                caches.AddRange(secretCaches);
+            }
+            else
+            {
+                logger.LogWarning(
+                    "Data inconsistency detected: Resource descriptor not found for environment with ID {EnvId}. Please verify the integrity of the environment data in the database.",
+                    env.Id
+                );
+            }
+        }
+
+        return caches;
+    }
+
     public async Task AddWithBuiltInPropsAsync(Environment env)
     {
         Set.Add(env);
@@ -135,9 +201,6 @@ public class EnvironmentService(AppDbContext dbContext)
 
         // delete end user properties
         await SetOf<EndUserProperty>().Where(x => x.EnvId == id).ExecuteDeleteAsync();
-
-        // delete environment events
-        await DbConnection.ExecuteAsync("DELETE FROM events WHERE env_id = @id", new { id });
     }
 
     public async Task DeleteManyAsync(ICollection<Guid> ids)
@@ -149,16 +212,6 @@ public class EnvironmentService(AppDbContext dbContext)
 
         // delete end user properties
         await SetOf<EndUserProperty>().Where(x => ids.Contains(x.EnvId)).ExecuteDeleteAsync();
-
-        // delete environment events
-        await DbConnection.ExecuteAsync("DELETE FROM events WHERE env_id = ANY(@ids)", new { ids });
-    }
-
-    public async Task<IEnumerable<Setting>> GetSettingsAsync(Guid envId, string type)
-    {
-        var environment = await GetAsync(envId);
-
-        return environment.Settings.Where(x => x.Type == type);
     }
 
     public async Task<bool> HasKeyBeenUsedAsync(Guid projectId, string key)
@@ -167,5 +220,23 @@ public class EnvironmentService(AppDbContext dbContext)
             environment.ProjectId == projectId &&
             string.Equals(environment.Key.ToLower(), key.ToLower())
         );
+    }
+
+    public async Task<string?> GetProjectEnvAsync(Guid envId)
+    {
+        var query =
+            from project in QueryableOf<Project>()
+            join environment in QueryableOf<Environment>() on project.Id equals environment.ProjectId
+            where environment.Id == envId
+            select new
+            {
+                project = project.Key,
+                env = environment.Key
+            };
+
+        var result = await query.FirstOrDefaultAsync();
+        return result == null
+            ? string.Empty
+            : $"{result.project}/{result.env}";
     }
 }

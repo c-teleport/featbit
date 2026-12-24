@@ -1,11 +1,15 @@
 using Confluent.Kafka;
 using Domain.Messages;
+using Infrastructure.Caches.Redis;
 using Infrastructure.MQ.Kafka;
 using Infrastructure.MQ.None;
 using Infrastructure.MQ.Postgres;
 using Infrastructure.MQ.Redis;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Npgsql;
 
 namespace Infrastructure.MQ;
 
@@ -31,6 +35,8 @@ public static class MqServiceCollectionExtensions
                 break;
         }
 
+        AddMessageHandlers();
+
         return;
 
         void AddNone()
@@ -43,10 +49,18 @@ public static class MqServiceCollectionExtensions
             services.TryAddRedis(configuration);
 
             services.AddSingleton<IMessageProducer, RedisMessageProducer>();
-            services.AddHostedService<RedisMessageConsumer>();
+            services.AddHostedService(sp =>
+            {
+                var redisClient = sp.GetRequiredService<IRedisClient>();
+                var logger = sp.GetRequiredService<ILogger<RedisMessageConsumer>>();
 
-            services.AddKeyedTransient<IMessageHandler, EndUserMessageHandler>(Topics.EndUser);
-            services.AddKeyedTransient<IMessageHandler, InsightMessageHandler>(Topics.Insights);
+                var topics = new[]
+                {
+                    Topics.EndUser, Topics.Insights, Topics.Usage, ControlPlaneTopics.ControlPlaneWebHooks
+                };
+
+                return new RedisMessageConsumer(redisClient, sp, logger, topics);
+            });
         }
 
         void AddKafka()
@@ -62,18 +76,59 @@ public static class MqServiceCollectionExtensions
             services.AddSingleton(consumerConfig);
 
             services.AddSingleton<IMessageProducer, KafkaMessageProducer>();
-            services.AddHostedService<KafkaMessageConsumer>();
+            services.AddHostedService(sp =>
+            {
+                var cfg = sp.GetRequiredService<ConsumerConfig>();
+                var logger = sp.GetRequiredService<ILogger<KafkaMessageConsumer>>();
+                var provider = sp.GetRequiredService<IServiceProvider>();
+
+                var topics = new[]
+                {
+                    Topics.EndUser, Topics.Usage, ControlPlaneTopics.ControlPlaneWebHooks
+                };
+
+                return new KafkaMessageConsumer(cfg, provider, logger, topics);
+            });
         }
 
         void AddPostgres()
         {
             services.TryAddPostgres(configuration);
-            
-            services.AddSingleton<IMessageProducer, PostgresMessageProducer>();
-            services.AddHostedService<PostgresMessageConsumer>();
 
-            services.AddKeyedTransient<IMessageHandler, EndUserMessageHandler>(Topics.EndUser);
-            services.AddKeyedTransient<IMessageHandler, InsightMessageHandler>(Topics.Insights);
+            services.AddSingleton<IMessageProducer, PostgresMessageProducer>();
+            services.AddHostedService(sp =>
+            {
+                var topics = new[]
+                {
+                    Topics.EndUser, Topics.Insights, Topics.Usage, ControlPlaneTopics.ControlPlaneWebHooks
+                };
+
+                var scopeFactory = sp.GetRequiredService<IServiceScopeFactory>();
+                var dataSource = sp.GetRequiredService<NpgsqlDataSource>();
+                var logger = sp.GetRequiredService<ILogger<PostgresMessageConsumer>>();
+
+                return new PostgresMessageConsumer(scopeFactory, dataSource, logger, topics);
+            });
+        }
+
+        void AddMessageHandlers()
+        {
+            services.TryAddSingleton<IDatabaseReadOnlyDetector>(sp => DatabaseReadOnlyDetector.Create(sp, configuration));
+
+            // these handlers write to the database, so they skip messages while it is read-only (#1074)
+            AddReadOnlyGuardedHandler<EndUserMessageHandler>(Topics.EndUser);
+            AddReadOnlyGuardedHandler<UsageMessageHandler>(Topics.Usage);
+            AddReadOnlyGuardedHandler<InsightMessageHandler>(Topics.Insights);
+
+            services.AddKeyedTransient<IMessageHandler, ControlPlaneWebHooksMessageHandler>(ControlPlaneTopics.ControlPlaneWebHooks);
+        }
+
+        void AddReadOnlyGuardedHandler<THandler>(string topic) where THandler : IMessageHandler
+        {
+            services.AddKeyedTransient<IMessageHandler>(topic, (sp, _) => new ReadOnlyGuardedMessageHandler(
+                ActivatorUtilities.CreateInstance<THandler>(sp),
+                sp.GetRequiredService<IDatabaseReadOnlyDetector>()
+            ));
         }
     }
 }

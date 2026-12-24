@@ -23,8 +23,8 @@ services:
     image: featbit/api:dev
     container_name: api
     build:
-      context: ./modules/back-end
-      dockerfile: ./deploy/Dockerfile
+      context: ./modules
+      dockerfile: ./back-end/deploy/Dockerfile
     environment:
       - DbProvider=MongoDb
       - MqProvider=Kafka
@@ -32,13 +32,13 @@ services:
       - SSOEnabled=false
       - Kafka__Producer__bootstrap.servers=kafka:9092
       - Kafka__Consumer__bootstrap.servers=kafka-consumer:9092
+      - Jwt__Algorithm=HS256
+      - Jwt__Key=please_change_me_to_a_secure_secret_key
     depends_on:
       mongodb:
         condition: service_started
       init-kafka-topics:
         condition: service_completed_successfully
-      da-server:
-        condition: service_started
     ports:
       - "5000:5000"
     networks:
@@ -48,8 +48,8 @@ services:
     image: featbit/evaluation-server:dev
     container_name: evaluation-server
     build:
-      context: ./modules/evaluation-server
-      dockerfile: ./deploy/Dockerfile
+      context: ./modules
+      dockerfile: ./evaluation-server/deploy/Dockerfile
     environment:
       - DbProvider=MongoDb
       - MqProvider=Kafka
@@ -68,27 +68,8 @@ services:
     networks:
       - featbit-network
 
-  da-server:
-    image: featbit/data-analytics-server:dev
-    container_name: data-analytics-server
-    build:
-      context: ./modules/data-analytics
-      dockerfile: ./Dockerfile
-    depends_on:
-      - kafka
-      - clickhouse-server
-    ports:
-      - "8200:80"
-    networks:
-      - featbit-network
-    environment:
-      DB_PROVIDER: ClickHouse
-      KAFKA_HOSTS: kafka:9092
-      CLICKHOUSE_HOST: clickhouse-server
-      CLICKHOUSE_KAFKA_HOSTS: kafka-consumer:9092
-
   mongodb:
-    image: mongo:5.0.14
+    image: mongo:5.0.32
     container_name: mongodb
     restart: on-failure
     ports:
@@ -104,7 +85,7 @@ services:
       - featbit-network
 
   redis:
-    image: bitnami/redis:6.2.10
+    image: bitnamilegacy/redis:6.2.10
     container_name: redis
     restart: on-failure
     environment:
@@ -117,7 +98,7 @@ services:
       - redis:/bitnami/redis/data
 
   kafka:
-    image: bitnami/kafka:3.5
+    image: bitnamilegacy/kafka:3.5
     container_name: kafka
     restart: on-failure
     ports:
@@ -139,7 +120,7 @@ services:
       - kafka:/bitnami/kafka
 
   kafka-consumer:
-    image: bitnami/kafka:3.5
+    image: bitnamilegacy/kafka:3.5
     container_name: kafka-consumer
     restart: on-failure
     ports:
@@ -177,7 +158,7 @@ services:
       - featbit-network
   
   init-kafka-topics:
-    image: bitnami/kafka:3.5
+    image: bitnamilegacy/kafka:3.5
     depends_on:
       kafka:
         condition: service_started

@@ -1,18 +1,17 @@
 using System.Text.Json;
 using Api.Authentication;
-using Api.Authorization;
-using Api.Swagger.Examples;
+using Api.Setup.OpenApi;
+using Api.Setup.OpenApi.Examples;
+using Application.AuditLogs;
 using Application.Bases.Models;
 using Application.Segments;
+using Domain.Policies;
 using Domain.Segments;
-using Microsoft.AspNetCore.JsonPatch;
-using Microsoft.AspNetCore.JsonPatch.Operations;
-using Newtonsoft.Json;
-using Swashbuckle.AspNetCore.Filters;
+using Microsoft.AspNetCore.JsonPatch.SystemTextJson;
 
 namespace Api.Controllers;
 
-[Authorize(Permissions.ManageSegment)]
+[Authorize(Permissions.CanAccessEnv)]
 [Route("api/v{version:apiVersion}/envs/{envId:guid}/segments")]
 public class SegmentController : ApiControllerBase
 {
@@ -23,12 +22,14 @@ public class SegmentController : ApiControllerBase
     /// Get a single segment by id.
     /// </remarks>
     [OpenApi]
-    [HttpGet("{id:guid}")]
-    public async Task<ApiResponse<Segment>> GetAsync(Guid id)
+    [HttpGet("{segmentId:guid}")]
+    public async Task<ApiResponse<Segment>> GetAsync(Guid envId, Guid segmentId)
     {
         var request = new GetSegment
         {
-            Id = id
+            OrgId = OrgId,
+            EnvId = envId,
+            Id = segmentId
         };
 
         var segment = await Mediator.Send(request);
@@ -56,11 +57,20 @@ public class SegmentController : ApiControllerBase
         return Ok(segments);
     }
 
+    /// <summary>
+    /// Get segments by IDs
+    /// </summary>
+    /// <remarks>
+    /// Retrieve multiple segments by providing an array of segment IDs.
+    /// </remarks>
+    [OpenApi]
     [HttpGet("by-ids")]
-    public async Task<ApiResponse<IEnumerable<Segment>>> GetByIdsAsync([FromQuery] Guid[] ids)
+    public async Task<ApiResponse<IEnumerable<Segment>>> GetByIdsAsync(Guid envId, [FromQuery] Guid[] ids)
     {
         var request = new GetSegmentByIds
         {
+            WorkspaceId = WorkspaceId,
+            EnvId = envId,
             Ids = ids
         };
 
@@ -76,40 +86,112 @@ public class SegmentController : ApiControllerBase
     /// </remarks>
     [OpenApi]
     [HttpPost]
-    public async Task<ApiResponse<Segment>> CreateAsync(Guid envId, CreateSegment request)
+    [Authorize(Permissions.CreateSegment)]
+    public async Task<ApiResponse<Segment>> CreateAsync(Guid envId, CreateSegmentPayload payload)
     {
-        request.WorkspaceId = WorkspaceId;
-        request.EnvId = envId;
-
-        var segment = await Mediator.Send(request);
-        return Ok(segment);
-    }
-
-    [HttpPut("{id:guid}")]
-    public async Task<ApiResponse<Segment>> UpdateAsync(Guid id, UpdateSegment request)
-    {
-        request.Id = id;
+        var request = new CreateSegment(WorkspaceId, OrgId, envId, payload);
 
         var segment = await Mediator.Send(request);
         return Ok(segment);
     }
 
     /// <summary>
-    /// Update a segment with the JSON patch method
+    /// Update a segment name
     /// </summary>
     /// <remarks>
+    /// Update the display name of an existing segment.
+    /// </remarks>
+    [OpenApi]
+    [HttpPut("{segmentId:guid}/name")]
+    [Authorize(Permissions.UpdateSegmentName)]
+    public async Task<ApiResponse<bool>> UpdateNameAsync(Guid segmentId, UpdateNamePayload payload)
+    {
+        var request = new UpdateName(WorkspaceId, OrgId, segmentId, payload);
+
+        var success = await Mediator.Send(request);
+        return Ok(success);
+    }
+
+    /// <summary>
+    /// Update a segment description
+    /// </summary>
+    /// <remarks>
+    /// Update the description field of an existing segment to provide additional context.
+    /// </remarks>
+    [OpenApi]
+    [HttpPut("{segmentId:guid}/description")]
+    [Authorize(Permissions.UpdateSegmentDescription)]
+    public async Task<ApiResponse<bool>> UpdateDescriptionAsync(Guid segmentId, UpdateDescriptionPayload payload)
+    {
+        var request = new UpdateDescription(WorkspaceId, OrgId, segmentId, payload);
+
+        var success = await Mediator.Send(request);
+        return Ok(success);
+    }
+
+    /// <summary>
+    /// Update the general information of a segment
+    /// </summary>
+    /// <remarks>
+    /// Update the name, description, and tags of a segment in a single operation.
+    /// Permissions are checked for each field that is changed.
+    /// </remarks>
+    [OpenApi]
+    [HttpPut("{segmentId:guid}/general")]
+    public async Task<ApiResponse<bool>> UpdateGeneralAsync(
+        Guid envId,
+        Guid segmentId,
+        UpdateGeneralPayload payload)
+    {
+        var permissions = await GetRequestPermissionsAsync();
+        var request = new UpdateGeneral(WorkspaceId, OrgId, envId, segmentId, payload, permissions);
+
+        var success = await Mediator.Send(request);
+        return Ok(success);
+    }
+
+    /// <summary>
+    /// Update the targeting of a segment
+    /// </summary>
+    /// <remarks>
+    /// Update the targeting rules, included and excluded users for a segment.
+    /// </remarks>
+    [OpenApi]
+    [HttpPut("{segmentId:guid}/targeting")]
+    public async Task<ApiResponse<bool>> UpdateTargetingAsync(Guid envId, Guid segmentId, UpdateTargetingPayload payload)
+    {
+        var permissions = await GetRequestPermissionsAsync();
+        var request = new UpdateTargeting(WorkspaceId, OrgId, envId, segmentId, payload, permissions);
+
+        var success = await Mediator.Send(request);
+        return Ok(success);
+    }
+
+    /// <summary>
+    /// Update a segment with the JSON patch method.
+    /// </summary>
+    /// <remarks>
+    /// Use with caution as this can make arbitrary changes to the segment, incorrect usage may lead to malformed data.
     /// Perform a partial update to a segment. The request body must be a valid JSON patch.
     /// </remarks>
     [OpenApi]
-    [SwaggerRequestExample(typeof(Operation), typeof(PatchSegmentExamples))]
-    [HttpPatch("{id}")]
-    public async Task<ApiResponse<bool>> PatchAsync(Guid id, [FromBody] JsonElement jsonElement)
+    [OpenApiRequestExamples(typeof(PatchSegmentExamples))]
+    [HttpPatch("{segmentId:guid}")]
+    public async Task<ApiResponse<bool>> PatchAsync(Guid envId, Guid segmentId, [FromBody] JsonElement jsonElement)
     {
-        var patch = JsonConvert.DeserializeObject<JsonPatchDocument>(jsonElement.GetRawText());
+        var patch = JsonSerializer.Deserialize<JsonPatchDocument<Segment>>(
+            jsonElement.GetRawText(),
+            JsonSerializerOptions.Web
+        );
+
         var request = new PatchSegment
         {
-            Id = id,
-            Patch = patch
+            WorkspaceId = WorkspaceId,
+            OrgId = OrgId,
+            EnvId = envId,
+            Id = segmentId,
+            Patch = patch,
+            Permissions = await GetRequestPermissionsAsync()
         };
 
         var result = await Mediator.Send(request);
@@ -119,15 +201,18 @@ public class SegmentController : ApiControllerBase
     /// <summary>
     /// Archive a segment
     /// </summary>
+    /// <remarks>
+    /// Archive a segment with the specified ID. Archived segments are hidden from the main list but can be restored later.
+    /// </remarks>
     [OpenApi]
-    [HttpPut("{id:guid}/archive")]
-    public async Task<ApiResponse<bool>> ArchiveAsync(Guid envId, Guid id)
+    [HttpPut("{segmentId:guid}/archive")]
+    [Authorize(Permissions.ArchiveSegment)]
+    public async Task<ApiResponse<bool>> ArchiveAsync(
+        Guid envId,
+        Guid segmentId,
+        [FromBody] ResourceChangeRequest? changeRequest = null)
     {
-        var request = new ArchiveSegment
-        {
-            EnvId = envId,
-            Id = id
-        };
+        var request = new ArchiveSegment(WorkspaceId, OrgId, envId, segmentId, changeRequest);
 
         var success = await Mediator.Send(request);
         return Ok(success);
@@ -136,14 +221,17 @@ public class SegmentController : ApiControllerBase
     /// <summary>
     /// Restore a segment
     /// </summary>
+    /// <remarks>
+    /// Restore an archived segment with the specified ID, making it visible and usable again.
+    /// </remarks>
     [OpenApi]
-    [HttpPut("{id:guid}/restore")]
-    public async Task<ApiResponse<bool>> RestoreAsync(Guid id)
+    [HttpPut("{segmentId:guid}/restore")]
+    [Authorize(Permissions.RestoreSegment)]
+    public async Task<ApiResponse<bool>> RestoreAsync(
+        Guid segmentId,
+        [FromBody] ResourceChangeRequest? changeRequest = null)
     {
-        var request = new RestoreSegment
-        {
-            Id = id
-        };
+        var request = new RestoreSegment(WorkspaceId, OrgId, segmentId, changeRequest);
 
         var success = await Mediator.Send(request);
         return Ok(success);
@@ -152,45 +240,91 @@ public class SegmentController : ApiControllerBase
     /// <summary>
     /// Delete a segment
     /// </summary>
+    /// <remarks>
+    /// Permanently delete a segment with the specified ID. This action cannot be undone.
+    /// </remarks>
     [OpenApi]
-    [HttpDelete("{id:guid}")]
-    public async Task<ApiResponse<bool>> DeleteAsync(Guid id)
+    [HttpDelete("{segmentId:guid}")]
+    [Authorize(Permissions.DeleteSegment)]
+    public async Task<ApiResponse<bool>> DeleteAsync(
+        Guid segmentId,
+        [FromBody] ResourceChangeRequest? changeRequest = null)
     {
-        var request = new DeleteSegment
-        {
-            Id = id
-        };
+        var request = new DeleteSegment(WorkspaceId, OrgId, segmentId, changeRequest);
 
         var success = await Mediator.Send(request);
         return Ok(success);
     }
 
-    [HttpGet("is-name-used")]
-    public async Task<ApiResponse<bool>> IsNameUsedAsync(Guid envId, string name, string type)
+    [HttpGet("is-key-used")]
+    public async Task<ApiResponse<bool>> IsKeyUsedAsync(Guid envId, string key, string type)
     {
-        var request = new IsSegmentNameUsed
+        var request = new IsSegmentKeyUsed
         {
             WorkspaceId = WorkspaceId,
             EnvId = envId,
             Type = type,
-            Name = name
+            Key = key
         };
 
-        var isNameUsed = await Mediator.Send(request);
-        return Ok(isNameUsed);
+        var isUsed = await Mediator.Send(request);
+        return Ok(isUsed);
     }
 
-    [HttpGet]
-    [Route("{id:guid}/flag-references")]
-    public async Task<ApiResponse<IEnumerable<FlagReference>>> GetFlagReferencesAsync(Guid envId, Guid id)
+    /// <summary>
+    /// Get feature flag references for a segment
+    /// </summary>
+    /// <remarks>
+    /// Get the list of feature flags that reference this segment in their targeting rules.
+    /// </remarks>
+    [OpenApi]
+    [HttpGet("{segmentId:guid}/flag-references")]
+    public async Task<ApiResponse<IEnumerable<FlagReference>>> GetFlagReferencesAsync(Guid envId, Guid segmentId)
     {
         var request = new GetFlagReferences
         {
+            OrgId = OrgId,
             EnvId = envId,
-            Id = id
+            Id = segmentId
         };
 
         var references = await Mediator.Send(request);
         return Ok(references);
+    }
+
+    /// <summary>
+    /// Get all segment tags within an environment
+    /// </summary>
+    /// <remarks>
+    /// Retrieve all unique tags used across segments in the environment.
+    /// </remarks>
+    [OpenApi]
+    [HttpGet("all-tags")]
+    public async Task<ApiResponse<ICollection<string>>> GetAllTagsAsync(Guid envId)
+    {
+        var request = new GetAllTag
+        {
+            EnvId = envId
+        };
+
+        var tags = await Mediator.Send(request);
+        return Ok(tags);
+    }
+
+    /// <summary>
+    /// Set tags for a segment
+    /// </summary>
+    /// <remarks>
+    /// Assign a list of tags to a segment for organization and filtering purposes.
+    /// </remarks>
+    [OpenApi]
+    [HttpPut("{segmentId:guid}/tags")]
+    [Authorize(Permissions.UpdateSegmentTags)]
+    public async Task<ApiResponse<bool>> SetTagsAsync(Guid segmentId, SetTagsPayload payload)
+    {
+        var request = new SetTags(WorkspaceId, OrgId, segmentId, payload);
+
+        var success = await Mediator.Send(request);
+        return Ok(success);
     }
 }

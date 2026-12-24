@@ -1,71 +1,107 @@
 using Application.Users;
 using Domain.AuditLogs;
 using Domain.FeatureFlags;
+using Domain.Policies;
 
 namespace Application.FeatureFlags;
 
-public class CopyToEnv : IRequest<CopyToEnvResult>
+public class CopyToEnvPayload
 {
-    public Guid TargetEnvId { get; set; }
-
     public CopyToEnvPrecheckResult[] PrecheckResults { get; set; } = [];
 
     public ICollection<Guid> FlagIds { get; set; } = Array.Empty<Guid>();
 }
 
-public class CopyToEnvHandler : IRequestHandler<CopyToEnv, CopyToEnvResult>
+public class CopyToEnv : CopyToEnvPayload, IRequest<CopyToEnvResult>
 {
-    private readonly IFeatureFlagService _service;
-    private readonly IEndUserService _endUserService;
-    private readonly ICurrentUser _currentUser;
-    private readonly IPublisher _publisher;
+    public Guid WorkspaceId { get; set; }
 
-    public CopyToEnvHandler(
-        IFeatureFlagService service,
-        IEndUserService endUserService,
-        ICurrentUser currentUser,
-        IPublisher publisher)
+    public Guid OrgId { get; set; }
+
+    public PolicyStatement[] Permissions { get; }
+
+    public Guid SourceEnvId { get; set; }
+
+    public Guid TargetEnvId { get; set; }
+
+    public CopyToEnv(
+        Guid workspaceId,
+        Guid orgId,
+        Guid sourceEnvId,
+        Guid targetEnvId,
+        PolicyStatement[] permissions,
+        CopyToEnvPayload payload)
     {
-        _service = service;
-        _endUserService = endUserService;
-        _currentUser = currentUser;
-        _publisher = publisher;
+        WorkspaceId = workspaceId;
+        OrgId = orgId;
+        SourceEnvId = sourceEnvId;
+        TargetEnvId = targetEnvId;
+        Permissions = permissions;
+
+        PrecheckResults = payload.PrecheckResults;
+        FlagIds = payload.FlagIds;
     }
+}
 
-    public async Task<CopyToEnvResult> Handle(CopyToEnv request, CancellationToken cancellationToken)
+public class CopyToEnvHandler(
+    IFeatureFlagService flagService,
+    IEndUserService endUserService,
+    IEnvironmentService envService,
+    ICurrentUser currentUser,
+    IPublisher publisher,
+    FlagCopyChecks copyChecks)
+    : IRequestHandler<CopyToEnv, CopyToEnvResult>
+{
+    public async ValueTask<CopyToEnvResult> Handle(CopyToEnv request, CancellationToken cancellationToken)
     {
-        var flags = await _service.FindManyAsync(x => request.FlagIds.Contains(x.Id));
-        var precheckResults = request.PrecheckResults;
+        var context = new CopyToEnvContext(
+            request.OrgId, request.SourceEnvId, request.TargetEnvId, request.FlagIds, request.Permissions
+        );
 
+        var flags = await copyChecks.EnsureCopyAllowedAsync(context);
+        if (flags.Count == 0)
+        {
+            return new CopyToEnvResult(0);
+        }
+
+        var precheckResults = await copyChecks.CheckAsync(flags, request.TargetEnvId);
+        var copiedCount = 0;
+        var newProperties = new HashSet<string>();
+
+        var projectEnv = await envService.GetProjectEnvAsync(request.SourceEnvId);
         foreach (var flag in flags)
         {
             await CopyAsync(flag);
         }
 
-        var newPropertiesToAdd = precheckResults.SelectMany(x => x.NewProperties).Distinct().ToArray();
+        var newPropertiesToAdd = newProperties.ToArray();
         if (newPropertiesToAdd.Length > 0)
         {
-            await _endUserService.AddNewPropertiesAsync(request.TargetEnvId, newPropertiesToAdd);
+            await endUserService.AddNewPropertiesAsync(request.TargetEnvId, newPropertiesToAdd);
         }
 
-        return new CopyToEnvResult(flags.Count);
+        return new CopyToEnvResult(copiedCount);
 
         async Task CopyAsync(FeatureFlag flag)
         {
             var precheckResult = precheckResults.FirstOrDefault(x => x.Id == flag.Id);
-            if (precheckResult is not { KeyCheck: true })
+            var selection = request.PrecheckResults?.FirstOrDefault(x => x.Id == flag.Id);
+            if (precheckResult is not { KeyCheck: true } || selection is not { KeyCheck: true })
             {
                 return;
             }
 
-            flag.CopyToEnv(request.TargetEnvId, _currentUser.Id, keepRules: precheckResult.TargetRuleCheck);
-            await _service.AddOneAsync(flag);
+            var keepRules = precheckResult.TargetRuleCheck && selection.TargetRuleCheck;
+            if (keepRules) newProperties.UnionWith(precheckResult.NewProperties);
+            flag.CopyToEnv(request.TargetEnvId, currentUser.Id, keepRules);
+            await flagService.AddOneAsync(flag);
+            copiedCount++;
 
             // publish on feature flag change notification
             var dataChange = new DataChange(null).To(flag);
-            var notification =
-                new OnFeatureFlagChanged(flag, Operations.Create, dataChange, _currentUser.Id);
-            await _publisher.Publish(notification, cancellationToken);
+            var notification = new OnFeatureFlagChanged(flag, request.WorkspaceId, request.OrgId, Operations.Create, dataChange, currentUser.Id, $"Copied from \"{projectEnv}\""
+            );
+            await publisher.Publish(notification, cancellationToken);
         }
     }
 }

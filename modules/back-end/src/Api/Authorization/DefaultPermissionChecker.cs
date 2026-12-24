@@ -1,48 +1,165 @@
+using Application.Services;
 using Domain.Policies;
 using Domain.Resources;
 
 namespace Api.Authorization;
 
-public class DefaultPermissionChecker : IPermissionChecker
+public class DefaultPermissionChecker(
+    IPermissionTargetResolver targetResolver,
+    IRequestPermissions requestPermissions,
+    ILogger<DefaultPermissionChecker> logger)
+    : IPermissionChecker
 {
-    private readonly ILogger<DefaultPermissionChecker> _logger;
-
-    public DefaultPermissionChecker(ILogger<DefaultPermissionChecker> logger)
-    {
-        _logger = logger;
-    }
-
-    public bool IsGranted(IEnumerable<PolicyStatement> statements, PermissionRequirement requirement)
+    public async Task<bool> IsGrantedAsync(HttpContext httpContext, PermissionRequirement requirement)
     {
         var permission = requirement.PermissionName;
 
-        // get resource type
-        if (!Permissions.ResourceMap.TryGetValue(permission, out var resourceType))
+        var resources = Permissions.ResourceMap;
+        if (!resources.TryGetValue(permission, out var resourceType))
         {
-            _logger.LogWarning("The permission '{Permission}' has no corresponding resourceType.", permission);
+            logger.LogWarning("The permission '{Permission}' has no corresponding resourceType.", permission);
             return false;
         }
 
-        var rn = ResourceHelper.GetRn(resourceType);
-
-        // get matched statements
-        var matchedStatements = statements.Where(statement =>
+        var permissionTarget = await ResolvePermissionTargetAsync(permission, resourceType, httpContext.Request);
+        if (string.IsNullOrWhiteSpace(permissionTarget?.Rn))
         {
-            if (statement.ResourceType == ResourceTypes.All)
+            // failed to get resource RN, return false to be safe. This usually indicates bad requests, e.g. invalid or missing route parameters.
+            return false;
+        }
+
+        // Ensure the resolved resource's organization context matches the request organization.
+        if (resourceType != ResourceTypes.Workspace && permissionTarget.OrganizationId != httpContext.Request.OrganizationId())
+        {
+            return false;
+        }
+
+        // check if the user has the required permission on the resource
+        var statements = await requestPermissions.GetAsync(httpContext);
+        return PolicyHelper.IsAllowed(statements, permissionTarget.Rn, permission);
+    }
+
+    private async ValueTask<PermissionTarget?> ResolvePermissionTargetAsync(string permission, string resourceType, HttpRequest request)
+    {
+        var routeValues = request.RouteValues;
+
+        return resourceType switch
+        {
+            ResourceTypes.Workspace => new PermissionTarget(RN.ForWorkspace(), null),
+            ResourceTypes.Iam => new PermissionTarget(RN.ForIam(), request.OrganizationId()),
+            ResourceTypes.AccessToken => new PermissionTarget(RN.ForAccessToken(), request.OrganizationId()),
+            ResourceTypes.Organization => new PermissionTarget(RN.ForOrganization(), request.OrganizationId()),
+            ResourceTypes.RelayProxy => new PermissionTarget(RN.ForRelayProxy(), request.OrganizationId()),
+            ResourceTypes.Project => await ResolveProjectAsync(),
+            ResourceTypes.Env => await ResolveEnvironmentAsync(),
+            ResourceTypes.FeatureFlag => await ResolveFlagAsync(),
+            ResourceTypes.Segment => await ResolveSegmentAsync(),
+            _ => null
+        };
+
+        async Task<PermissionTarget?> ResolveProjectAsync()
+        {
+            if (permission == Permissions.CreateProject)
             {
-                return true;
+                // `CreateProject` is a special case as it doesn't have projectId in route values.
+                // It operates on organization level, so we can return project level wildcard.
+                return new PermissionTarget("project/*", request.OrganizationId());
             }
 
-            return statement.Resources.Any(pattern => ResourceHelper.IsRnMatchPattern(rn, pattern)) &&
-                   statement.Actions.Any(act => act == "*" || act == permission);
-        }).ToArray();
+            var routeValue = routeValues.TryGetValue("projectId", out var projectIdRouteValue)
+                ? projectIdRouteValue
+                : routeValues.TryGetValue("id", out var idRouteValue)
+                    ? idRouteValue
+                    : null;
 
-        // no matched statements
-        if (!matchedStatements.Any())
-        {
-            return false;
+            var projectIdString = routeValue?.ToString()!;
+            if (!Guid.TryParse(projectIdString, out var projectId))
+            {
+                // invalid project id, return empty
+                logger.LogWarning("Invalid projectId '{ProjectId}' in route values.", projectIdString);
+                return null;
+            }
+
+            var projectTarget = await targetResolver.ResolveProjectAsync(projectId);
+            if (projectTarget == null)
+            {
+                return null;
+            }
+
+            return permission == Permissions.CreateEnv
+                // return env level wildcard for `CreateEnv` permission
+                ? projectTarget with { Rn = $"{projectTarget.Rn}:env/*" }
+                : projectTarget;
         }
 
-        return matchedStatements.All(x => x.Effect == EffectType.Allow);
+        async Task<PermissionTarget?> ResolveEnvironmentAsync()
+        {
+            var routeValue = routeValues.TryGetValue("envId", out var envIdRouteValue)
+                ? envIdRouteValue
+                : routeValues.TryGetValue("id", out var idRouteValue)
+                    ? idRouteValue
+                    : null;
+
+            var envIdString = routeValue?.ToString();
+            if (!Guid.TryParse(envIdString, out var envId))
+            {
+                // invalid env id, return empty
+                logger.LogWarning("Invalid envId '{EnvId}' in route values.", envIdString);
+                return null;
+            }
+
+            var envTarget = await targetResolver.ResolveEnvironmentAsync(envId);
+            return envTarget;
+        }
+
+        async Task<PermissionTarget?> ResolveFlagAsync()
+        {
+            if (!routeValues.TryGetValue("envId", out var envIdRouteValue) ||
+                !Guid.TryParse(envIdRouteValue?.ToString(), out var envId))
+            {
+                // invalid or missing env id
+                return null;
+            }
+
+            if (!routeValues.TryGetValue("key", out var keyRouteValue))
+            {
+                // missing key, return env level wildcard
+                var envTarget = await targetResolver.ResolveEnvironmentAsync(envId);
+                return envTarget == null || string.IsNullOrWhiteSpace(envTarget.Rn)
+                    ? null : envTarget with { Rn = $"{envTarget.Rn}:flag/*" };
+            }
+
+            var key = keyRouteValue?.ToString()!;
+            var flagTarget = await targetResolver.ResolveFlagAsync(envId, key);
+            return flagTarget;
+        }
+
+        async Task<PermissionTarget?> ResolveSegmentAsync()
+        {
+            if (!routeValues.TryGetValue("envId", out var envIdRouteValue) ||
+                !Guid.TryParse(envIdRouteValue?.ToString(), out var envId))
+            {
+                // invalid or missing env id, return empty
+                return null;
+            }
+
+            if (!routeValues.TryGetValue("segmentId", out var segmentIdRouteValue))
+            {
+                // missing id, return env level wildcard
+                var envTarget = await targetResolver.ResolveEnvironmentAsync(envId);
+                return envTarget == null || string.IsNullOrWhiteSpace(envTarget.Rn)
+                    ? null : envTarget with { Rn = $"{envTarget.Rn}:segment/*" };
+            }
+
+            if (!Guid.TryParse(segmentIdRouteValue?.ToString(), out var segmentId))
+            {
+                // invalid segment id, return empty
+                logger.LogWarning("Invalid segmentId '{SegmentId}' in route values.", segmentIdRouteValue);
+                return null;
+            }
+
+            var segmentTarget = await targetResolver.ResolveSegmentAsync(envId, segmentId);
+            return segmentTarget;
+        }
     }
 }

@@ -1,4 +1,4 @@
-﻿using Application.Resources;
+using Application.Resources;
 using Domain.Organizations;
 using Domain.Projects;
 using Domain.Resources;
@@ -27,11 +27,23 @@ public class ResourceService(AppDbContext dbContext) : IResourceService
             ResourceTypes.Segment => [Resource.AllSegments],
             ResourceTypes.Env => await GetEnvsAsync(organizationId, name),
             ResourceTypes.Project => await GetProjectsAsync(organizationId, name),
-            _ => Array.Empty<Resource>()
+            _ => []
         };
     }
 
-    public async Task<IEnumerable<Resource>> GetProjectsAsync(Guid organizationId, string name)
+    public async Task<string?> GetEnvRnAsync(Guid envId)
+    {
+        var query =
+            from env in QueryableOf<Environment>()
+            join project in QueryableOf<Project>() on env.ProjectId equals project.Id
+            where env.Id == envId
+            select new { project.Key, EnvKey = env.Key };
+
+        var data = await query.FirstOrDefaultAsync();
+        return data == null ? null : RN.ForEnv(data.Key, data.EnvKey);
+    }
+
+    private async Task<IEnumerable<Resource>> GetProjectsAsync(Guid organizationId, string name)
     {
         var query = QueryableOf<Project>()
             .Where(project => project.OrganizationId == organizationId)
@@ -39,7 +51,7 @@ public class ResourceService(AppDbContext dbContext) : IResourceService
             {
                 project.Id,
                 project.Name,
-                Rn = "project/" + project.Key
+                project.Key
             });
         if (!string.IsNullOrWhiteSpace(name))
         {
@@ -52,7 +64,7 @@ public class ResourceService(AppDbContext dbContext) : IResourceService
         {
             Id = x.Id,
             Name = x.Name,
-            Rn = x.Rn,
+            Rn = RN.ForProject(x.Key),
             Type = ResourceTypes.Project
         }).ToList();
 
@@ -60,7 +72,7 @@ public class ResourceService(AppDbContext dbContext) : IResourceService
         return resources;
     }
 
-    public async Task<IEnumerable<Resource>> GetEnvsAsync(Guid organizationId, string name)
+    private async Task<IEnumerable<Resource>> GetEnvsAsync(Guid organizationId, string name)
     {
         var organizations = QueryableOf<Organization>();
         var projects = QueryableOf<Project>();
@@ -75,7 +87,8 @@ public class ResourceService(AppDbContext dbContext) : IResourceService
             {
                 env.Id,
                 env.Name,
-                Rn = "project/" + project.Key + ":env/" + env.Key
+                projectKey = project.Key,
+                envKey = env.Key
             };
 
         if (!string.IsNullOrWhiteSpace(name))
@@ -89,7 +102,7 @@ public class ResourceService(AppDbContext dbContext) : IResourceService
         {
             Id = x.Id,
             Name = x.Name,
-            Rn = x.Rn,
+            Rn = RN.ForEnv(x.projectKey, x.envKey),
             Type = ResourceTypes.Env
         }).ToList();
 

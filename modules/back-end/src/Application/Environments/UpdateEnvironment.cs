@@ -1,14 +1,48 @@
+using Domain.Policies;
 using Application.Bases;
+using Domain.Environments;
 
 namespace Application.Environments;
 
-public class UpdateEnvironment : IRequest<EnvironmentVm>
+public class UpdateEnvironmentPayload
 {
-    public Guid Id { get; set; }
-
+    /// <summary>
+    /// The new name for the environment.
+    /// </summary>
     public string Name { get; set; }
 
+    /// <summary>
+    /// The new description for the environment.
+    /// </summary>
     public string Description { get; set; }
+
+    /// <summary>
+    /// The new settings for the environment. This is an optional field and if not provided,
+    /// the environment settings will remain unchanged.
+    /// </summary>
+    public EnvironmentSettings Settings { get; set; } = null;
+}
+
+public class UpdateEnvironment : UpdateEnvironmentPayload, IRequest<EnvironmentVm>
+{
+    /// <summary>
+    /// The ID of the environment to update. Retrieved from the URL path.
+    /// </summary>
+    public Guid Id { get; set; }
+
+    /// <summary>
+    /// Current request permissions
+    /// </summary>
+    public PolicyStatement[] Permissions { get; set; } = [];
+
+    public UpdateEnvironment(Guid id, UpdateEnvironmentPayload payload, PolicyStatement[] permissions)
+    {
+        Id = id;
+        Name = payload.Name;
+        Description = payload.Description;
+        Settings = payload.Settings;
+        Permissions = permissions;
+    }
 }
 
 public class UpdateEnvironmentValidator : AbstractValidator<UpdateEnvironment>
@@ -20,25 +54,18 @@ public class UpdateEnvironmentValidator : AbstractValidator<UpdateEnvironment>
     }
 }
 
-public class UpdateEnvironmentHandler : IRequestHandler<UpdateEnvironment, EnvironmentVm>
+public class UpdateEnvironmentHandler(IEnvironmentService service, IResourceService resources)
+    : IRequestHandler<UpdateEnvironment, EnvironmentVm>
 {
-    private readonly IEnvironmentService _service;
-    private readonly IMapper _mapper;
-
-    public UpdateEnvironmentHandler(IEnvironmentService service, IMapper mapper)
+    public async ValueTask<EnvironmentVm> Handle(UpdateEnvironment request, CancellationToken cancellationToken)
     {
-        _service = service;
-        _mapper = mapper;
-    }
+        var env = await service.GetAsync(request.Id);
+        env.Update(request.Name, request.Description, request.Settings);
+        await service.UpdateAsync(env);
 
-    public async Task<EnvironmentVm> Handle(UpdateEnvironment request, CancellationToken cancellationToken)
-    {
-        var env = await _service.GetAsync(request.Id);
+        var rn = await resources.GetEnvRnAsync(env.Id);
+        env.Sanitize(rn, request.Permissions);
 
-        env.Update(request.Name, request.Description);
-
-        await _service.UpdateAsync(env);
-
-        return _mapper.Map<EnvironmentVm>(env);
+        return new EnvironmentVm(env);
     }
 }

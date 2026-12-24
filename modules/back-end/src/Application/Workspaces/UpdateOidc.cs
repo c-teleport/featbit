@@ -5,20 +5,44 @@ namespace Application.Workspaces;
 
 public class UpdateOidc : IRequest<WorkspaceVm>
 {
+    /// <summary>
+    /// The ID of the workspace. Retrieved from the request header.
+    /// </summary>
     public Guid Id { get; set; }
 
+    /// <summary>
+    /// The OAuth 2.0 client ID
+    /// </summary>
     public string ClientId { get; set; }
 
+    /// <summary>
+    /// The OAuth 2.0 client secret
+    /// </summary>
     public string ClientSecret { get; set; }
 
+    /// <summary>
+    /// The token endpoint URL for obtaining access tokens
+    /// </summary>
     public string TokenEndpoint { get; set; }
 
+    /// <summary>
+    /// The client authentication method (e.g., client_secret_post, client_secret_basic)
+    /// </summary>
     public string ClientAuthenticationMethod { get; set; }
 
+    /// <summary>
+    /// The authorization endpoint URL for initiating authentication
+    /// </summary>
     public string AuthorizationEndpoint { get; set; }
 
+    /// <summary>
+    /// The OAuth 2.0 scope to request (space-separated values)
+    /// </summary>
     public string Scope { get; set; }
 
+    /// <summary>
+    /// The claim name in the ID token that contains the user's email address
+    /// </summary>
     public string UserEmailClaim { get; set; }
 }
 
@@ -52,15 +76,13 @@ public class UpdateOidcValidator : AbstractValidator<UpdateOidc>
 public class UpdateSsoOidcHandler : IRequestHandler<UpdateOidc, WorkspaceVm>
 {
     private readonly IWorkspaceService _service;
-    private readonly IMapper _mapper;
 
-    public UpdateSsoOidcHandler(IWorkspaceService service, IMapper mapper)
+    public UpdateSsoOidcHandler(IWorkspaceService service)
     {
         _service = service;
-        _mapper = mapper;
     }
 
-    public async Task<WorkspaceVm> Handle(UpdateOidc request, CancellationToken cancellationToken)
+    public async ValueTask<WorkspaceVm> Handle(UpdateOidc request, CancellationToken cancellationToken)
     {
         var workspace = await _service.GetAsync(request.Id);
 
@@ -77,6 +99,6 @@ public class UpdateSsoOidcHandler : IRequestHandler<UpdateOidc, WorkspaceVm>
         workspace.UpdateSsoOidc(oidcConfig);
         await _service.UpdateAsync(workspace);
 
-        return _mapper.Map<WorkspaceVm>(workspace);
+        return new WorkspaceVm(workspace);
     }
 }

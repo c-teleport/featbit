@@ -7,7 +7,9 @@ using Streaming.Protocol;
 
 namespace Application.IntegrationTests.WebSockets;
 
+[Trait("Category", "Host")]
 [Collection(nameof(TestApp))]
+[Trait("Category", "Integration")]
 public class DataSyncTests(TestApp app)
 {
     // 2023-01-28T05:55:00.000Z, filter out 4 feature flags and 1 segment
@@ -16,7 +18,7 @@ public class DataSyncTests(TestApp app)
     [Theory]
     [InlineData(DataSyncEventTypes.Full)]
     [InlineData(DataSyncEventTypes.Patch)]
-    public async Task DoServerDataSyncAsync(string type)
+    public async Task DataSync_ServerConnection_ReturnsExpectedPayload(string type)
     {
         var timestamp = type == DataSyncEventTypes.Full ? 0 : PatchTs;
 
@@ -33,13 +35,13 @@ public class DataSyncTests(TestApp app)
         var r2 = await DoDataSyncAsync(ConnectionType.Server, request, false);
 
         Assert.Equal(r1, r2);
-        await VerifyJson(r1).UseParameters(type);
+        await Snapshot.MatchJson(r1, suffix: $"type={type}");
     }
 
     [Theory]
     [InlineData(DataSyncEventTypes.Full)]
     [InlineData(DataSyncEventTypes.Patch)]
-    public async Task DoClientDataSyncAsync(string type)
+    public async Task DataSync_ClientConnection_ReturnsExpectedPayload(string type)
     {
         var timestamp = type == DataSyncEventTypes.Full ? 0 : PatchTs;
 
@@ -79,13 +81,13 @@ public class DataSyncTests(TestApp app)
         var r2 = await DoDataSyncAsync(ConnectionType.Client, request, false);
 
         Assert.Equal(r1, r2);
-        await VerifyJson(r1).UseParameters(type);
+        await Snapshot.MatchJson(r1, suffix: $"type={type}");
     }
 
     [Theory]
     [InlineData(DataSyncEventTypes.Full)]
     [InlineData(DataSyncEventTypes.Patch)]
-    public async Task DoRelayProxyDataSyncAsync(string type)
+    public async Task DataSync_RelayProxyConnection_ReturnsExpectedPayload(string type)
     {
         var timestamp = type == DataSyncEventTypes.Full ? 0 : PatchTs;
 
@@ -110,7 +112,7 @@ public class DataSyncTests(TestApp app)
         var r2 = await DoDataSyncAsync(ConnectionType.RelayProxy, request, false);
 
         Assert.Equal(r1, r2);
-        await VerifyJson(r1).UseParameters(type);
+        await Snapshot.MatchJson(r1, suffix: $"type={type}");
     }
 
     private async Task<string> DoDataSyncAsync(string type, object request, bool multiFragment)

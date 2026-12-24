@@ -1,17 +1,46 @@
+using Application.AuditLogs;
 using Application.Bases;
+using Application.Bases.Exceptions;
 using Application.Users;
 using Domain.AuditLogs;
 using Domain.FeatureFlags;
 
 namespace Application.FeatureFlags;
 
-public class UpdateVariations : IRequest<bool>
+public class UpdateVariationsPayload : ResourceChangeRequest
 {
+    /// <summary>
+    /// The revision ID of the feature flag for optimistic concurrency control
+    /// </summary>
+    public Guid Revision { get; set; }
+
+    /// <summary>
+    /// The collection of variations (different values the feature flag can return)
+    /// </summary>
+    public ICollection<Variation> Variations { get; set; }
+}
+
+public class UpdateVariations : UpdateVariationsPayload, IRequest<Guid>
+{
+    public Guid WorkspaceId { get; set; }
+
+    public Guid OrgId { get; set; }
+
     public Guid EnvId { get; set; }
 
     public string Key { get; set; }
 
-    public ICollection<Variation> Variations { get; set; }
+    public UpdateVariations(Guid workspaceId, Guid orgId, Guid envId, string key, UpdateVariationsPayload payload)
+    {
+        WorkspaceId = workspaceId;
+        OrgId = orgId;
+        EnvId = envId;
+        Key = key;
+
+        Revision = payload.Revision;
+        Variations = payload.Variations;
+        Comment = payload.Comment;
+    }
 }
 
 public class UpdateVariationsValidator : AbstractValidator<UpdateVariations>
@@ -25,32 +54,35 @@ public class UpdateVariationsValidator : AbstractValidator<UpdateVariations>
     }
 }
 
-public class UpdateVariationsHandler : IRequestHandler<UpdateVariations, bool>
+public class UpdateVariationsHandler(
+    IFeatureFlagService service,
+    ICurrentUser currentUser,
+    IPublisher publisher)
+    : IRequestHandler<UpdateVariations, Guid>
 {
-    private readonly IFeatureFlagService _service;
-    private readonly ICurrentUser _currentUser;
-    private readonly IPublisher _publisher;
-
-    public UpdateVariationsHandler(
-        IFeatureFlagService service,
-        ICurrentUser currentUser,
-        IPublisher publisher)
+    public async ValueTask<Guid> Handle(UpdateVariations request, CancellationToken cancellationToken)
     {
-        _service = service;
-        _currentUser = currentUser;
-        _publisher = publisher;
-    }
+        var flag = await service.GetAsync(request.EnvId, request.Key);
+        if (!flag.Revision.Equals(request.Revision))
+        {
+            throw new ConflictException(nameof(FeatureFlag), flag.Id);
+        }
 
-    public async Task<bool> Handle(UpdateVariations request, CancellationToken cancellationToken)
-    {
-        var flag = await _service.GetAsync(request.EnvId, request.Key);
-        var dataChange = flag.UpdateVariations(request.Variations, _currentUser.Id);
-        await _service.UpdateAsync(flag);
+        var dataChange = flag.UpdateVariations(request.Variations, currentUser.Id);
+        await service.UpdateAsync(flag);
 
         // publish on feature flag change notification
-        var notification = new OnFeatureFlagChanged(flag, Operations.Update, dataChange, _currentUser.Id);
-        await _publisher.Publish(notification, cancellationToken);
+        var notification = new OnFeatureFlagChanged(
+            flag,
+            request.WorkspaceId,
+            request.OrgId,
+            Operations.Update,
+            dataChange,
+            currentUser.Id,
+            comment: request.Comment
+        );
+        await publisher.Publish(notification, cancellationToken);
 
-        return true;
+        return flag.Revision;
     }
 }

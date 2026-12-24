@@ -1,10 +1,12 @@
-﻿using Application.Users;
+using Application.Users;
 using Domain.AuditLogs;
 
 namespace Application.FeatureFlags;
 
 public class ApplyFlagChangeRequest : IRequest<bool>
 {
+    public Guid WorkspaceId { get; set; }
+
     public Guid OrgId { get; set; }
 
     public Guid EnvId { get; set; }
@@ -28,7 +30,7 @@ public class ApplyFlagChangeRequestHandler : IRequestHandler<ApplyFlagChangeRequ
         _currentUser = currentUser;
     }
 
-    public async Task<bool> Handle(ApplyFlagChangeRequest request, CancellationToken cancellationToken)
+    public async ValueTask<bool> Handle(ApplyFlagChangeRequest request, CancellationToken cancellationToken)
     {
         var changeRequest = await _flagChangeRequestService.FindOneAsync(
             x => x.OrgId == request.OrgId && x.EnvId == request.EnvId && x.Id == request.Id
@@ -42,7 +44,7 @@ public class ApplyFlagChangeRequestHandler : IRequestHandler<ApplyFlagChangeRequ
 
         // apply flag draft
         await _featureFlagAppService.ApplyDraftAsync(
-            changeRequest.FlagDraftId, Operations.ApplyFlagChangeRequest, _currentUser.Id
+            request.WorkspaceId, request.OrgId, changeRequest.FlagDraftId, Operations.ApplyFlagChangeRequest, _currentUser.Id
         );
 
         // update change request status

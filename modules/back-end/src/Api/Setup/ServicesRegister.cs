@@ -1,20 +1,18 @@
-using System.Text;
 using Api.Authentication;
 using Api.Authentication.OAuth;
 using Api.Authentication.OpenIdConnect;
 using Api.Authorization;
-using Api.Swagger;
+using Api.Mcp;
+using Api.Setup.OpenApi;
+using Application.Bases.Behaviours;
 using Application.Services;
 using Domain.Workspaces;
-using Domain.Identity;
+using Domain.Policies;
 using Infrastructure;
 using Infrastructure.Services;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Serilog;
-using Swashbuckle.AspNetCore.Filters;
-using Swashbuckle.AspNetCore.SwaggerGen;
 
 namespace Api.Setup;
 
@@ -26,8 +24,15 @@ public static class ServicesRegister
         builder.Services.AddSerilog((_, lc) => ConfigureSerilog.Configure(lc, builder.Configuration));
 
         // add services for controllers
-        builder.Services.AddTransient<IConfigureOptions<MvcOptions>, ConfigureMvcOptions>();
-        builder.Services.AddControllers();
+        builder.Services.AddControllers().ConfigureApiBehaviorOptions(options =>
+            options.InvalidModelStateResponseFactory = ModelValidationResponse.Create
+        );
+
+        // add mcp server & tools
+        builder.Services
+            .AddMcpServer()
+            .WithHttpTransport(options => options.Stateless = true)
+            .WithToolsFromAssembly();
 
         // make all generated paths URLs are lowercase
         builder.Services.Configure<RouteOptions>(options => options.LowercaseUrls = true);
@@ -40,7 +45,7 @@ public static class ServicesRegister
             {
                 // add the versioned api explorer, which also adds IApiVersionDescriptionProvider service
                 // note: the specified format code will format the version as "'v'major[.minor][-status]"
-                options.GroupNameFormat = "'v'VVV";
+                options.GroupNameFormat = OpenApiSetup.ApiGroupNameFormat;
 
                 // note: this option is only necessary when versioning by url segment. the SubstitutionFormat
                 // can also be used to control the format of the API version in route templates
@@ -51,26 +56,37 @@ public static class ServicesRegister
         builder.Services.AddCors(options => options.AddDefaultPolicy(policyBuilder =>
         {
             policyBuilder
-                .AllowAnyOrigin()
+                .SetIsOriginAllowed(_ => true)
                 .AllowAnyHeader()
-                .AllowAnyMethod();
+                .AllowAnyMethod()
+                .AllowCredentials();
         }));
 
-        // Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
-        builder.Services.AddTransient<IConfigureOptions<SwaggerGenOptions>, ConfigureSwaggerOptions>();
-        builder.Services.AddSwaggerGen();
-        builder.Services.AddSwaggerExamplesFromAssemblyOf<Program>();
+        // OpenApi: one document per API version, plus a filtered public "OpenApi" document.
+        builder.Services.AddBackendOpenApi();
 
         // health check dependencies
         builder.Services.AddHealthChecks().AddReadinessChecks(builder.Configuration);
 
         // add infrastructure & application services
         builder.Services.AddInfrastructureServices(builder.Configuration);
-        builder.Services.AddApplicationServices();
+        builder.Services.AddApplicationServices(builder.Configuration);
+
+        // mediator: handlers live in Application; Mediator.SourceGenerator generates the mediator here.
+        // Handlers depend on scoped services, so they are transient, as they were with MediatR.
+        builder.Services.AddMediator(options =>
+        {
+            options.Assemblies = [typeof(Application.ApplicationConsts)];
+            options.ServiceLifetime = ServiceLifetime.Transient;
+            options.NotificationPublisherType = typeof(SequentialNotificationPublisher);
+            options.PipelineBehaviors = [typeof(ValidationBehaviour<,>)];
+        });
 
         // authentication
-        var jwtOption = builder.Configuration.GetSection(JwtOptions.Jwt);
-        builder.Services.Configure<JwtOptions>(jwtOption);
+        builder.Services.AddRefreshTokenCookies(builder.Configuration);
+        var jwtOptions = JwtOptionsBuilder.Build(builder.Configuration);
+        builder.Services.AddSingleton(jwtOptions);
+        builder.Services.AddScoped<DefaultJwtBearerEvents>();
         builder.Services
             .AddAuthentication(options =>
             {
@@ -97,21 +113,30 @@ public static class ServicesRegister
                     AuthenticationType = Schemes.JwtBearer,
 
                     ValidateIssuer = true,
-                    ValidIssuer = jwtOption["Issuer"],
+                    ValidIssuer = jwtOptions.Issuer,
 
                     ValidateAudience = true,
-                    ValidAudience = jwtOption["Audience"],
+                    ValidAudience = jwtOptions.Audience,
 
                     ValidateIssuerSigningKey = true,
-                    IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtOption["Key"]!))
+                    IssuerSigningKey = jwtOptions.VerificationSecurityKey,
+
+                    ValidAlgorithms = [jwtOptions.Algorithm],
+
+                    ValidateLifetime = true,
+                    ClockSkew = TimeSpan.Zero
                 };
+                options.EventsType = typeof(DefaultJwtBearerEvents);
             })
             .AddOpenApi(Schemes.OpenApi);
 
         // authorization
+        builder.Services.AddScoped<ITenantAccessValidator, TenantAccessValidator>();
         LicenseVerifier.ImportPublicKey(builder.Configuration["PublicKey"]);
         builder.Services.AddTransient<ILicenseService, LicenseService>();
-        builder.Services.AddSingleton<IPermissionChecker, DefaultPermissionChecker>();
+        builder.Services.AddScoped<IRequestPermissions, RequestPermissions>();
+        builder.Services.AddScoped<IOrganizationPermissions, OrganizationPermissions>();
+        builder.Services.AddScoped<IPermissionChecker, DefaultPermissionChecker>();
         builder.Services.AddScoped<IAuthorizationHandler, PermissionRequirementHandler>();
         builder.Services.AddScoped<IAuthorizationHandler, LicenseRequirementHandler>();
         builder.Services.AddAuthorization(options =>

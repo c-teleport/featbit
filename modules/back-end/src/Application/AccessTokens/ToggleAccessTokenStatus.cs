@@ -1,25 +1,28 @@
+using Domain.Policies;
+
 namespace Application.AccessTokens;
 
 public class ToggleAccessTokenStatus : IRequest<bool>
 {
     public Guid Id { get; set; }
+
+    public Guid OrganizationId { get; set; }
+
+    public PolicyStatement[] CurrentUserPermissions { get; set; } = [];
 }
 
-public class ToggleAccessTokenStatusHandler : IRequestHandler<ToggleAccessTokenStatus, bool>
+public class ToggleAccessTokenStatusHandler(IAccessTokenService service)
+    : IRequestHandler<ToggleAccessTokenStatus, bool>
 {
-    private readonly IAccessTokenService _service;
-
-    public ToggleAccessTokenStatusHandler(IAccessTokenService service)
+    public async ValueTask<bool> Handle(ToggleAccessTokenStatus request, CancellationToken cancellationToken)
     {
-        _service = service;
-    }
+        var accessToken = await service.GetAsync(request.Id);
 
-    public async Task<bool> Handle(ToggleAccessTokenStatus request, CancellationToken cancellationToken)
-    {
-        var accessToken = await _service.GetAsync(request.Id);
+        AccessTokenAuthorization.EnsureOrganization(accessToken, request.OrganizationId);
+        AccessTokenAuthorization.EnsureCanManage(request.CurrentUserPermissions, accessToken.Type);
+
         accessToken.ToggleStatus();
-
-        await _service.UpdateAsync(accessToken);
+        await service.UpdateAsync(accessToken);
 
         return true;
     }

@@ -9,15 +9,9 @@ using Domain.FlagSchedules;
 
 namespace Application.FeatureFlags;
 
-public class CreateFlagSchedule : IRequest<bool>
+public class CreateFlagSchedulePayload
 {
-    public Guid WorkspaceId { get; set; }
-
-    public Guid OrgId { get; set; }
-
-    public Guid EnvId { get; set; }
-
-    public string Key { get; set; }
+    public Guid Revision { get; set; }
 
     public FlagTargeting Targeting { get; set; }
 
@@ -32,39 +26,66 @@ public class CreateFlagSchedule : IRequest<bool>
     public ICollection<Guid> Reviewers { get; set; }
 }
 
-public class CreateFlagScheduleHandler : IRequestHandler<CreateFlagSchedule, bool>
+public class CreateFlagSchedule : CreateFlagSchedulePayload, IRequest<bool>
 {
-    private readonly IFeatureFlagService _flagService;
-    private readonly ILicenseService _licenseService;
-    private readonly IFlagScheduleService _flagScheduleService;
-    private readonly IFlagChangeRequestService _flagChangeRequestService;
-    private readonly IFlagDraftService _flagDraftService;
-    private readonly ICurrentUser _currentUser;
+    public Guid WorkspaceId { get; set; }
 
-    public CreateFlagScheduleHandler(
-        IFeatureFlagService flagService,
-        ILicenseService licenseService,
-        IFlagScheduleService flagScheduleService,
-        IFlagChangeRequestService flagChangeRequestService,
-        IFlagDraftService flagDraftService,
-        ICurrentUser currentUser)
+    public Guid OrgId { get; set; }
+
+    public Guid EnvId { get; set; }
+
+    public string Key { get; set; }
+
+    public CreateFlagSchedule(Guid workspaceId, Guid orgId, Guid envId, string key, CreateFlagSchedulePayload payload)
     {
-        _flagService = flagService;
-        _licenseService = licenseService;
-        _flagScheduleService = flagScheduleService;
-        _flagChangeRequestService = flagChangeRequestService;
-        _flagDraftService = flagDraftService;
-        _currentUser = currentUser;
+        WorkspaceId = workspaceId;
+        OrgId = orgId;
+        EnvId = envId;
+        Key = key;
+
+        Revision = payload.Revision;
+        Targeting = payload.Targeting;
+        Title = payload.Title;
+        ScheduledTime = payload.ScheduledTime;
+        WithChangeRequest = payload.WithChangeRequest;
+        Reason = payload.Reason;
+        Reviewers = payload.Reviewers;
     }
+}
 
-    public async Task<bool> Handle(CreateFlagSchedule request, CancellationToken cancellationToken)
+public class CreateFlagScheduleValidator : AbstractValidator<CreateFlagSchedule>
+{
+    public CreateFlagScheduleValidator()
     {
-        var flag = await _flagService.GetAsync(request.EnvId, request.Key);
-        var dataChange = flag.UpdateTargeting(request.Targeting, _currentUser.Id);
+        RuleFor(x => x.Targeting)
+            .NotNull().WithErrorCode(ErrorCodes.Required("targeting"));
+    }
+}
+
+public class CreateFlagScheduleHandler(
+    IFeatureFlagService flagService,
+    ILicenseService licenseService,
+    IFlagScheduleService flagScheduleService,
+    IFlagChangeRequestService flagChangeRequestService,
+    IFlagDraftService flagDraftService,
+    ICurrentUser currentUser)
+    : IRequestHandler<CreateFlagSchedule, bool>
+{
+    public async ValueTask<bool> Handle(CreateFlagSchedule request, CancellationToken cancellationToken)
+    {
+        var flag = await flagService.GetAsync(request.EnvId, request.Key);
+        if (!flag.Revision.Equals(request.Revision))
+        {
+            throw new ConflictException(nameof(FeatureFlag), flag.Id);
+        }
+
+        FlagTargetingValidator.EnsureValid(request.Targeting, flag.Variations);
+
+        var dataChange = flag.UpdateTargeting(request.Targeting, currentUser.Id);
 
         // create draft
-        var flagDraft = new FlagDraft(request.EnvId, flag.Id, dataChange, _currentUser.Id);
-        await _flagDraftService.AddOneAsync(flagDraft);
+        var flagDraft = new FlagDraft(request.EnvId, flag.Id, dataChange, currentUser.Id, comment: request.Reason);
+        await flagDraftService.AddOneAsync(flagDraft);
 
         // create change request if needed
         var changeRequest = request.WithChangeRequest ? await CreateChangeRequest() : null;
@@ -76,7 +97,7 @@ public class CreateFlagScheduleHandler : IRequestHandler<CreateFlagSchedule, boo
         if (changeRequest != null)
         {
             changeRequest.AttachSchedule(schedule.Id);
-            await _flagChangeRequestService.UpdateAsync(changeRequest);
+            await flagChangeRequestService.UpdateAsync(changeRequest);
         }
 
         return true;
@@ -95,10 +116,10 @@ public class CreateFlagScheduleHandler : IRequestHandler<CreateFlagSchedule, boo
                 status,
                 request.Title,
                 request.ScheduledTime,
-                _currentUser.Id,
+                currentUser.Id,
                 changeRequestId
             );
-            await _flagScheduleService.AddOneAsync(newSchedule);
+            await flagScheduleService.AddOneAsync(newSchedule);
 
             return newSchedule;
         }
@@ -107,7 +128,7 @@ public class CreateFlagScheduleHandler : IRequestHandler<CreateFlagSchedule, boo
         {
             // check license
             var isChangeRequestGranted =
-                await _licenseService.IsFeatureGrantedAsync(request.WorkspaceId, LicenseFeatures.ChangeRequest);
+                await licenseService.IsFeatureGrantedAsync(request.WorkspaceId, LicenseFeatures.ChangeRequest);
             if (!isChangeRequestGranted)
             {
                 throw new BusinessException(ErrorCodes.Unauthorized);
@@ -120,10 +141,10 @@ public class CreateFlagScheduleHandler : IRequestHandler<CreateFlagSchedule, boo
                 flagDraft.Id,
                 flag.Id,
                 request.Reviewers,
-                _currentUser.Id,
+                currentUser.Id,
                 reason: request.Reason
             );
-            await _flagChangeRequestService.AddOneAsync(newChangeRequest);
+            await flagChangeRequestService.AddOneAsync(newChangeRequest);
 
             return newChangeRequest;
         }

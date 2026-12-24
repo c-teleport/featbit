@@ -1,6 +1,6 @@
 namespace Domain.Targeting;
 
-public class OperatorTypes
+public static class OperatorTypes
 {
     // numeric
     public const string LessThan = "LessThan";
@@ -31,4 +31,47 @@ public class OperatorTypes
     // is true/ is false
     public const string IsTrue = "IsTrue";
     public const string IsFalse = "IsFalse";
+
+    // semantic versions
+    public const string SemVerIsOneOf = "SemVerIsOneOf";
+    public const string SemVerNotOneOf = "SemVerNotOneOf";
+    public const string SemVerLessThan = "SemVerLessThan";
+    public const string SemVerLessEqualThan = "SemVerLessEqualThan";
+    public const string SemVerBiggerThan = "SemVerBiggerThan";
+    public const string SemVerBiggerEqualThan = "SemVerBiggerEqualThan";
+
+    public static readonly string[] All =
+    [
+        LessThan,
+        BiggerThan,
+        LessEqualThan,
+        BiggerEqualThan,
+
+        Equal,
+        NotEqual,
+
+        Contains,
+        NotContain,
+
+        StartsWith,
+        EndsWith,
+
+        MatchRegex,
+        NotMatchRegex,
+
+        IsOneOf,
+        NotOneOf,
+
+        IsTrue,
+        IsFalse,
+
+        SemVerIsOneOf,
+        SemVerNotOneOf,
+        SemVerLessThan,
+        SemVerLessEqualThan,
+        SemVerBiggerThan,
+        SemVerBiggerEqualThan,
+    ];
+
+    public static bool IsListOperator(string op) => op is IsOneOf or NotOneOf or SemVerIsOneOf or SemVerNotOneOf;
 }

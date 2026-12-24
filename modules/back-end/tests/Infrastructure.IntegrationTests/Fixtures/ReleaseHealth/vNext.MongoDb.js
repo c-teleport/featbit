@@ -1,0 +1,15 @@
+// Draft/reference schema for release health metric sources, metrics, bindings, flag metric mappings and metric monitors.
+// Not loaded by deployment initialization or integration fixtures.
+// Promote into a versioned infra script after the schema is finalized.
+
+db = db.getSiblingDB("featbit");
+
+db.ReleaseHealthMetricSources.createIndex({ envId: 1 });
+db.ReleaseHealthMetrics.createIndex({ projectId: 1, key: 1 }, { unique: true });
+db.ReleaseHealthMetricSourceBindings.createIndex(
+    { envId: 1, metricVersionId: 1, revision: -1 },
+    { unique: true }
+);
+db.ReleaseHealthMetricSourceBindings.createIndex({ envId: 1, metricId: 1, createdAt: -1, _id: 1 });
+db.ReleaseHealthFlagMetricMappings.createIndex({ envId: 1, flagId: 1, metricId: 1 }, { unique: true });
+db.ReleaseHealthMetricMonitors.createIndex({ envId: 1, metricId: 1 }, { unique: true });

@@ -12,6 +12,8 @@ A working Kubernetes Cluster such as
 * [k8s](https://kubernetes.io/)
 * [Minikube](https://minikube.sigs.k8s.io/docs/start/)
 
+When using Traefik Ingress manifests with `spec.ingressClassName`, prepare the matching cluster-scoped `IngressClass` before applying them. See the [IngressClass prerequisites and migration guide](../ingress-migration.md), which also covers migrating from the legacy annotation and environments where class lookup is disabled.
+
 **Important Notes**
 
 - These files use known usernames and passwords as well as very basic configurations to facilitate an easy way to evaluate Featbit Professional on kubernetes, they should be changed for any other uses. DO NOT deploy to a production or otherwise public cluster without customizing them.
@@ -53,6 +55,7 @@ With kubectl you can forward to a pod, deployment, replicaset, or service. These
 
 ```
 kubectl port-forward services/api-server 5000:5000 -n featbit
+kubectl port-forward services/control-plane 5200:5200 -n featbit
 kubectl port-forward services/evaluation-server 5100:5100 -n featbit
 kubectl port-forward services/ui 8081:8081 -n featbit
 ```
