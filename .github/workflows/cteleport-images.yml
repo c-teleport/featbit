@@ -1,0 +1,95 @@
+name: "C Teleport: images"
+
+# Self-contained on purpose: a public repository cannot use the organisation's internal actions.
+on:
+  push:
+    branches: [cteleport]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cteleport-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: ${{ matrix.app }}
+    if: github.repository == 'c-teleport/featbit'
+    # Production runs on arm64 nodes.
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: featbit-ui
+            context: modules/front-end
+            file: modules/front-end/Dockerfile
+          - app: featbit-api-server
+            context: modules
+            file: modules/back-end/deploy/Dockerfile
+          - app: featbit-evaluation-server
+            context: modules
+            file: modules/evaluation-server/deploy/Dockerfile
+          - app: featbit-db-upgrade
+            context: infra/mongodb
+            file: infra/mongodb/upgrade-from-4.1/Dockerfile
+    env:
+      REPOSITORY: c-teleport/${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set the image tag
+        id: tag
+        run: |
+          upstream="$(sed -n 's/^FEATBIT_VERSION=//p' .env)"
+          test -n "$upstream"
+          echo "tag=${upstream}-ct.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          aws-region: ${{ vars.AWS_ECR_REGION }}
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ECR_ACCOUNT_ID }}:role/${{ vars.AWS_ECR_ROLE }}
+
+      - uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+        id: ecr
+
+      - name: Make sure the ECR repository exists
+        env:
+          PULL_PRINCIPALS: ${{ vars.AWS_ECR_CROSS_ACCOUNT_ARNS }}
+        run: |
+          aws ecr describe-repositories --repository-names "$REPOSITORY" >/dev/null 2>&1 && exit 0
+          aws ecr create-repository --repository-name "$REPOSITORY" >/dev/null
+          aws ecr set-repository-policy --repository-name "$REPOSITORY" --policy-text "$(
+            jq -nc --arg arns "$PULL_PRINCIPALS" '{
+              Version: "2012-10-17",
+              Statement: [{
+                Sid: "CrossAccountPull",
+                Effect: "Allow",
+                Principal: {AWS: ($arns | split(","))},
+                Action: ["ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage", "ecr:BatchCheckLayerAvailability"]
+              }]
+            }')" >/dev/null
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: linux/arm64
+          provenance: false
+          push: true
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.REPOSITORY }}:${{ steps.tag.outputs.tag }}
+          build-args: VERSION=${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=ct-${{ matrix.app }}
+          cache-to: type=gha,mode=max,scope=ct-${{ matrix.app }}
+
+      - name: Report the tag
+        run: echo "\`$REPOSITORY:${{ steps.tag.outputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
